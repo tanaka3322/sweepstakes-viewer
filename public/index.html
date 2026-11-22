@@ -86,6 +86,18 @@
   .cardtop{ display:flex; align-items:center; gap:6px; margin-bottom:6px; }
   .no{ font-size:13px; font-weight:700; color:#fff; background:var(--ink);
        border-radius:8px; padding:3px 9px; letter-spacing:.02em; }
+  .by{ margin-left:auto; font-size:12px; color:var(--muted); white-space:nowrap; }
+  /* カードの詳細（折りたたみ）：カードに出ていない項目（判定・代行・可否・根拠・登録・更新） */
+  .more{ margin-top:10px; border-top:1px dashed var(--line); padding-top:2px; }
+  .more summary{ list-style:none; cursor:pointer; font-size:12px; font-weight:600; color:var(--muted);
+       padding:5px 0; min-height:30px; display:flex; align-items:center; }
+  .more summary::-webkit-details-marker{ display:none; }
+  .more summary::before{ content:"▽"; margin-right:6px; font-size:10px; }
+  .more[open] summary::before{ content:"△"; }
+  .more dl{ margin:0 0 2px; font-size:12.5px; line-height:1.6; }
+  .more dl > div{ display:flex; gap:8px; margin-top:5px; }
+  .more dt{ flex:0 0 auto; min-width:3.2em; color:var(--muted); font-weight:600; }
+  .more dd{ margin:0; flex:1 1 auto; white-space:pre-wrap; overflow-wrap:anywhere; }
   .name{ font-size:16px; font-weight:700; line-height:1.4; }
   .sub{ font-size:13px; color:var(--muted); margin-top:2px; line-height:1.5; }
   .row{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
@@ -219,7 +231,7 @@ let COUNTER_ERROR = "";
 const BUSY = new Set();       // 書き込み中のNo
 const TAB_NAMES = LOGIC.TAB_NAMES;
 const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];
-const CAP_LABEL = { "1":"できる", "2":"たぶんできる", "3":"できない" };
+const CAP_LABEL = LOGIC.CAP_LABEL;
 const FILTER_TABS = ["assigned", "failed"];
 
 // ============ 振り分け判定（logic.js と共通） ============
@@ -448,6 +460,13 @@ function cardHtml(it){
   const url = safeUrl(it.url);
   const busy = BUSY.has(String(it.no));
   const ownerText = String(it.owner || "").trim() || "未振り分け";
+  const creator = LOGIC.creatorOf(it);   // 登録者（created_by）。空の旧データは何も出さない
+  const pairs = LOGIC.detailPairs(it);   // カードに出ていない項目（判定・代行・可否・根拠・登録・更新）
+  const more = pairs.length
+    ? '<details class="more"><summary>詳細（判定・代行・可否・根拠・履歴）</summary><dl>'
+      + pairs.map(p => '<div><dt>' + esc(p.label) + '</dt><dd>' + esc(p.value) + '</dd></div>').join("")
+      + "</dl></details>"
+    : "";
   const skipTab = TAB === "skip";
   const buttons = OWNER_CHOICES.map(o => {
     const cv = capVal(it, o);
@@ -462,7 +481,9 @@ function cardHtml(it){
     : '<button type="button" class="fail" data-no="' + esc(it.no) + '" data-failed="×"' + (busy ? " disabled" : "") + '>× できなかった</button>';
   const assignLabel = skipTab ? "担当に戻す：" : (TAB === "failed" ? "×を解除・担当を変える：" : "担当を決める：");
   return '<article class="card' + (left === 0 ? " today" : "") + (expired ? " expired" : "") + (busy ? " busy" : "") + '">'
-    + '<div class="cardtop"><span class="no">No.' + esc(it.no || "-") + "</span></div>"
+    + '<div class="cardtop"><span class="no">No.' + esc(it.no || "-") + "</span>"
+    + (creator ? '<span class="by">登録：' + esc(creator) + "</span>" : "")
+    + "</div>"
     + '<div class="name">' + esc(it.name) + "</div>"
     + '<div class="sub">' + esc(it.sponsor) + " ／ " + esc(it.prize) + "</div>"
     + '<div class="row">' + dlChip
@@ -476,6 +497,7 @@ function cardHtml(it){
         ? '<div class="detail"><b>本人がやること：</b>' + esc(it.user_must) + "</div>" : "")
     + (url ? '<a class="go" href="' + esc(url) + '" target="_blank" rel="noopener">公式ページを開く</a>'
            : '<div class="detail"><b>応募先：</b>' + esc(it.url || "URL未設定") + "（ボタンなし）</div>")
+    + more
     + '<div class="assign"><span class="lab">' + assignLabel + "</span>"
     + buttons + skipBtn + failBtn
     + "</div></article>";

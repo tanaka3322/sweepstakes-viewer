@@ -28,6 +28,47 @@
   }
 
   function ownerOf(it) { return String((it && it.owner) || "").trim(); }
+  // 登録者（created_by）。旧データは空なので、そのときはカードに何も出さない。
+  function creatorOf(it) { return String((it && it.created_by) || "").trim(); }
+
+  // 可否（1/2/3）の言い換え。画面の担当ボタンと詳細欄で同じものを使う。
+  var CAP_LABEL = { "1": "できる", "2": "たぶんできる", "3": "できない" };
+
+  function pad2(n) { return n < 10 ? "0" + n : "" + n; }
+  // 時刻（ISO）を JST の "YYYY/MM/DD HH:MM" に。読めなければ空文字。
+  function fmtJst(iso) {
+    if (!iso) return "";
+    var t = Date.parse(String(iso));
+    if (!isFinite(t)) return "";
+    var d = new Date(t + 9 * 3600 * 1000);
+    return d.getUTCFullYear() + "/" + pad2(d.getUTCMonth() + 1) + "/" + pad2(d.getUTCDate())
+      + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes());
+  }
+
+  // カードの「詳細」（折りたたみ）に出す行。カード上に出ていない
+  // decision / agent_can / evidence / mugi・kinako・pad / created_* / updated_* をここに集める。
+  // 値が無い行は返さない（旧データで空欄が並ばないように）。
+  function detailPairs(it) {
+    var o = it || {};
+    var rows = [];
+    var dec = String(o.decision || "").trim();
+    if (dec) rows.push({ label: "判定", value: dec });
+    var can = String(o.agent_can || "").trim();
+    if (can) rows.push({ label: "代行", value: can });
+    var caps = [];
+    [["むぎ", "mugi"], ["きなこ", "kinako"], ["パッド", "pad"]].forEach(function (p) {
+      var v = String(o[p[1]] == null ? "" : o[p[1]]).trim();
+      if (CAP_LABEL[v]) caps.push(p[0] + " " + CAP_LABEL[v]);
+    });
+    if (caps.length) rows.push({ label: "可否", value: caps.join(" ／ ") });
+    var ev = String(o.evidence || "").trim();
+    if (ev) rows.push({ label: "根拠", value: ev });
+    var made = [creatorOf(o), fmtJst(o.created_at)].filter(Boolean).join(" ／ ");
+    if (made) rows.push({ label: "登録", value: made });
+    var mod = [String(o.updated_by || "").trim(), fmtJst(o.updated_at)].filter(Boolean).join(" ／ ");
+    if (mod) rows.push({ label: "更新", value: mod });
+    return rows;
+  }
   function isSkip(it) { return HIDDEN_OWNERS.indexOf(ownerOf(it)) >= 0; }
   function isUnassigned(it) {
     var o = ownerOf(it);
@@ -147,6 +188,10 @@
     startOfDay: startOfDay,
     daysLeft: daysLeft,
     ownerOf: ownerOf,
+    creatorOf: creatorOf,
+    CAP_LABEL: CAP_LABEL,
+    fmtJst: fmtJst,
+    detailPairs: detailPairs,
     isSkip: isSkip,
     isUnassigned: isUnassigned,
     isDone: isDone,

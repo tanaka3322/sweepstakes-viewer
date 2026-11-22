@@ -16,6 +16,7 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
+const vm = require("vm");
 const { spawn } = require("child_process");
 const { createFakeRedis } = require("./fake-redis");
 const logic = require("../public/logic");
@@ -43,6 +44,45 @@ function jstDateTime(ms) {
 
 const ROOT = path.join(__dirname, "..");
 const PASS = "kinako3150";
+
+// index.html から cardHtml（とその小物）を取り出して、実際にカードを描かせる。
+// 文字列の有無だけでなく「登録者・詳細が出る／空欄なら出ない／エスケープされる」を確かめるため。
+function loadCardHtml(html) {
+  function grab(sig) {
+    const start = html.indexOf(sig);
+    assert.ok(start >= 0, "画面に " + sig + " が無い");
+    let depth = 0;
+    for (let i = html.indexOf("{", start); i < html.length; i += 1) {
+      if (html[i] === "{") depth += 1;
+      else if (html[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return html.slice(start, i + 1);
+      }
+    }
+    throw new Error(sig + " の終わりが見つからない");
+  }
+  const src = [
+    grab("function esc(s)"),
+    grab("function safeUrl(u)"),
+    grab("function capVal(it, who)"),
+    grab("function cardHtml(it)"),
+  ].join("\n");
+  const sandbox = {
+    LOGIC: logic,
+    TAB: "assigned",
+    OWNER_CHOICES: ["本人", "むぎ", "きなこ", "パッド"],
+    CAP_LABEL: logic.CAP_LABEL,
+    BUSY: new Set(),
+    isUnassigned: logic.isUnassigned,
+    isDone: logic.isDone,
+    isDaily: logic.isDaily,
+    isFailed: logic.isFailed,
+    isSkip: logic.isSkip,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src + "\nthis.cardHtml = cardHtml;", sandbox);
+  return sandbox.cardHtml;
+}
 
 let passed = 0;
 const failures = [];
@@ -711,6 +751,113 @@ async function main() {
     assert.ok(html.includes('const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];'), "OWNER_CHOICES にパッドが無い");
     assert.ok(html.includes('if(who === "パッド") return String(it.pad ?? "").trim();'), "capVal が pad を見ていない");
     assert.ok(html.includes("むぎ・きなこ・パッド欄"), "凡例がパッドを説明していない");
+  });
+
+  await test("登録者: created_by を読み、空欄・未設定は空文字（旧データに空バッジを出さない）", () => {
+    assert.strictEqual(logic.creatorOf({ created_by: "パッド" }), "パッド");
+    assert.strictEqual(logic.creatorOf({ created_by: " きなこ " }), "きなこ");
+    assert.strictEqual(logic.creatorOf({ created_by: "" }), "");
+    assert.strictEqual(logic.creatorOf({ created_by: "   " }), "");
+    assert.strictEqual(logic.creatorOf({}), "");
+    assert.strictEqual(logic.creatorOf({ created_by: null }), "");
+    assert.strictEqual(logic.creatorOf(null), "");
+  });
+
+  await test("画面: カードに登録者（created_by）を表示し、空欄なら出さない", () => {
+    assert.ok(html.includes("const creator = LOGIC.creatorOf(it);"), "cardHtml が created_by を読んでいない");
+    assert.ok(html.includes("'<span class=\"by\">登録：' + esc(creator) + \"</span>\""), "登録者バッジが esc() を通した形で無い");
+    assert.ok(html.includes('(creator ? '), "登録者が空のときに出さない分岐が無い");
+    assert.ok(html.includes(".by{"), "登録者表示のスタイルが無い");
+  });
+
+  // ================= 詳細欄（カードに出ていない項目） =================
+  await test("日時: ISO を JST の YYYY/MM/DD HH:MM に直す", () => {
+    assert.strictEqual(logic.fmtJst("2026-11-21T14:13:12.466Z"), "2026/11/21 23:13");
+    assert.strictEqual(logic.fmtJst("2026-01-01T00:30:00Z"), "2026/01/01 09:30");
+    assert.strictEqual(logic.fmtJst("2026-12-31T15:00:00Z"), "2027/01/01 00:00");
+    assert.strictEqual(logic.fmtJst(""), "");
+    assert.strictEqual(logic.fmtJst(null), "");
+    assert.strictEqual(logic.fmtJst("よめない"), "");
+  });
+
+  await test("詳細欄: カードに出ていない項目を順番どおり返す（全項目）", () => {
+    const it = {
+      decision: "やる", agent_can: "むぎ：フォーム入力〜送信", evidence: "公式確認（2026/11/11）",
+      mugi: "1", kinako: "2", pad: "3",
+      created_by: "パッド", created_at: "2026-11-20T07:15:54.537Z",
+      updated_by: "サイト", updated_at: "2026-11-21T14:13:12.466Z",
+    };
+    assert.deepStrictEqual(logic.detailPairs(it), [
+      { label: "判定", value: "やる" },
+      { label: "代行", value: "むぎ：フォーム入力〜送信" },
+      { label: "可否", value: "むぎ できる ／ きなこ たぶんできる ／ パッド できない" },
+      { label: "根拠", value: "公式確認（2026/11/11）" },
+      { label: "登録", value: "パッド ／ 2026/11/20 16:15" },
+      { label: "更新", value: "サイト ／ 2026/11/21 23:13" },
+    ]);
+  });
+
+  await test("詳細欄: 古いデータでもある項目だけを出す", () => {
+    assert.deepStrictEqual(logic.detailPairs({ decision: "未判定" }), [{ label: "判定", value: "未判定" }]);
+    assert.deepStrictEqual(logic.detailPairs({ created_at: "2026-11-20T00:01:12.355Z" }), [{ label: "登録", value: "2026/11/20 09:01" }]);
+    assert.deepStrictEqual(logic.detailPairs({ updated_by: "パッド" }), [{ label: "更新", value: "パッド" }]);
+    assert.deepStrictEqual(logic.detailPairs({}), []);
+    assert.deepStrictEqual(logic.detailPairs(null), []);
+    // 可否は未入力・不正値を出さない（pad だけ入っていれば pad だけ）
+    assert.deepStrictEqual(logic.detailPairs({ pad: "1" }), [{ label: "可否", value: "パッド できる" }]);
+    assert.deepStrictEqual(logic.detailPairs({ mugi: "9", pad: "" }), []);
+  });
+
+  await test("画面: 詳細は折りたたみ（<details>）で、esc() を通して描画する", () => {
+    assert.ok(html.includes("LOGIC.detailPairs(it)"), "cardHtml が詳細項目を読んでいない");
+    assert.ok(html.includes("const more = pairs.length"), "項目が無いときに詳細を出さない分岐が無い");
+    assert.ok(html.includes('<details class="more">'), "折りたたみの器が無い");
+    assert.ok(html.includes("'<div><dt>' + esc(p.label) + '</dt><dd>' + esc(p.value) + '</dd></div>'"), "詳細の行が esc() を通した形で無い");
+    assert.ok(html.includes(".more[open] summary::before"), "開閉の見た目（スタイル）が無い");
+    assert.ok(html.includes(".more dd{"), "詳細の値のスタイルが無い");
+    assert.ok(html.includes("const CAP_LABEL = LOGIC.CAP_LABEL;"), "可否の言い換えが logic.js と共有されていない");
+  });
+
+  await test("画面（実描画）：カードに登録者・詳細が出て、旧データでは出ない", () => {
+    const card = loadCardHtml(html);
+    const full = card({
+      no: "12", name: "テスト懸賞", sponsor: "主催", prize: "賞品", deadline: "2026/12/09 17:00",
+      status: "未応募", category: "①完全代行", owner: "むぎ", user_must: "なし", url: "https://example.com/",
+      decision: "やる", agent_can: "むぎ：フォーム入力", evidence: "公式確認",
+      mugi: "1", kinako: "2", pad: "3",
+      created_by: "パッド", created_at: "2026-11-20T07:15:54.537Z",
+      updated_by: "サイト", updated_at: "2026-11-21T14:13:12.466Z", _left: 17,
+    });
+    assert.ok(full.includes('<span class="by">登録：パッド</span>'), "登録者バッジが出ていない");
+    assert.ok(full.includes('<details class="more">'), "詳細欄が出ていない");
+    for (const row of [
+      '<dt>判定</dt><dd>やる</dd>',
+      '<dt>代行</dt><dd>むぎ：フォーム入力</dd>',
+      '<dt>可否</dt><dd>むぎ できる ／ きなこ たぶんできる ／ パッド できない</dd>',
+      '<dt>根拠</dt><dd>公式確認</dd>',
+      '<dt>登録</dt><dd>パッド ／ 2026/11/20 16:15</dd>',
+      '<dt>更新</dt><dd>サイト ／ 2026/11/21 23:13</dd>',
+    ]) assert.ok(full.includes(row), row + " が出ていない");
+
+    const old = card({ no: "1", name: "旧データ", sponsor: "", prize: "", deadline: "2026/12/01", status: "未応募", category: "", owner: "", url: "", _left: 9 });
+    assert.ok(!old.includes("登録："), "旧データに空の登録者バッジが出ている");
+    assert.ok(!old.includes("<details"), "表示する項目が無いのに詳細欄が出ている");
+
+    const blank = card({ no: "2", name: "空白", created_by: "   ", evidence: "　", _left: 3 });
+    assert.ok(!blank.includes("登録："), "空白だけの created_by が表示されている");
+    assert.ok(!blank.includes("<details"), "空白だけの項目で詳細欄が出ている");
+  });
+
+  await test("画面（実描画）：登録者・詳細の値はエスケープされる", () => {
+    const card = loadCardHtml(html);
+    const evil = card({
+      no: "3", name: "<script>alert(1)</script>", created_by: '<b onmouseover="x">あ</b>',
+      evidence: "<script>alert(2)</script>", _left: 5,
+    });
+    assert.ok(!evil.includes("<script>"), "詳細の値がエスケープされていない");
+    assert.ok(evil.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "案件名がエスケープされていない");
+    assert.ok(!evil.includes("<b onmouseover"), "登録者がエスケープされていない");
+    assert.ok(evil.includes("&lt;b onmouseover=&quot;x&quot;&gt;"), "登録者のエスケープ結果が想定と違う");
   });
 
   // ================= キリ番カウンター（画面） =================
