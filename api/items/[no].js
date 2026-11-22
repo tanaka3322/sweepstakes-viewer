@@ -1,5 +1,5 @@
 'use strict';
-// GET    /api/items/:no … 1件取得
+// GET    /api/items/:no … 1件取得（締切切れはその場で削除し、404 no_not_found）
 // PATCH  /api/items/:no … 部分更新（送った項目だけ変え、更新後の1件全体を返す）
 // DELETE /api/items/:no … 削除（誤登録の取り消し用）
 
@@ -25,7 +25,10 @@ module.exports = async (req, res) => {
     const no = noFrom(req, query);
 
     if (method === 'GET') {
-      const item = await store.getItem(no);
+      // 1件取得でも締切切れは消す（消えたものは 404 no_not_found）
+      const key = store.normalizeNo(no);
+      const purge = await store.purgeExpired();
+      const item = purge.remaining.find((it) => String(it.no) === key);
       if (!item) return send(res, 404, { ok: false, error: 'no_not_found' });
       return send(res, 200, { ok: true, item });
     }

@@ -12,12 +12,34 @@
 //   - パッド（owner:"パッド"・pad:"1"/"2"/"3"）の設定・検証・一括更新・人別フィルター
 //   - 既存72件（failed・pad未設定）が壊れない
 //   - 画面の優先順位（やらない ＞ × ＞ 毎日応募 ＞ 未振り分け／応募済み／振り分け済み）と人別フィルター
+//   - 締切切れの自動完全削除（JST境界・時刻あり・応募済みも消える・読めない締切は残る・0件なら書き込まない）
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { createFakeRedis } = require("./fake-redis");
 const logic = require("../public/logic");
+const deadline = require("../lib/deadline");
+
+// テスト側の独立した期限切れ判定（lib/deadline.js をそのまま使わずに突き合わせる）
+function pastDeadline(str, atMs) {
+  const m = String(str == null ? "" : str).match(/(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/);
+  if (!m) return false;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], m[4] !== undefined ? +m[4] : 23, m[5] !== undefined ? +m[5] : 59, 59) - 9 * 3600 * 1000;
+  return atMs > ms;
+}
+
+// JST の日付・日時文字列（テスト用の締切を作る）
+function jstDate(ms) {
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getUTCFullYear() + "/" + p(d.getUTCMonth() + 1) + "/" + p(d.getUTCDate());
+}
+function jstDateTime(ms) {
+  const d = new Date(ms + 9 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return jstDate(ms) + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes());
+}
 
 const ROOT = path.join(__dirname, "..");
 const PASS = "kinako3150";
@@ -79,6 +101,10 @@ async function main() {
   const seedPath = path.join(ROOT, "data", "seed.json");
   const seedDoc = JSON.parse(fs.readFileSync(seedPath, "utf8"));
   const seedItems = seedDoc.items;
+  // 締切切れの自動削除が入ったので、「今」を基準に seed のうち残る件数を先に出しておく
+  const seedExpired = seedItems.filter((it) => pastDeadline(it.deadline, Date.now()));
+  const seedAlive = seedItems.filter((it) => !pastDeadline(it.deadline, Date.now()));
+  const seedAppliedAlive = seedAlive.filter((it) => String(it.status || "").trim().startsWith("応募済")).length;
 
   // --- seed.json 自体の確認（既存72件が failed:"" で揃っているか） ---
   await test("seed.json は72件すべて failed:'' を持つ", () => {
@@ -121,9 +147,16 @@ async function main() {
     });
 
     const initial = await client.get("/api/items?include_hidden=1");
-    await test("既存データは failed:'' として返る（72件・項目が増えても壊れない）", () => {
+    await test("既存データは failed:'' として返る（期限内の件数・項目が増えても壊れない）", () => {
       assert.strictEqual(initial.status, 200);
-      assert.strictEqual(initial.json.count, 72);
+      assert.strictEqual(initial.json.count, seedAlive.length, "期限内の " + seedAlive.length + " 件が残るはず");
+      // 最初の読み取りで、締切切れの seed が実際に消えている（応募済みも含む）
+      assert.strictEqual(initial.json.purged.count, seedExpired.length, "締切切れの削除件数が合わない");
+      assert.deepStrictEqual(
+        initial.json.purged.items.map((p) => String(p.no)).sort((a, b) => a - b),
+        seedExpired.map((it) => String(it.no)).sort((a, b) => a - b),
+        "消したNoが締切切れの一覧と違う"
+      );
       assert.ok(initial.json.items.every((it) => it.failed === ""), "failed が '' でない項目がある");
     // pad は後から追加した項目。既存データに無くても '' として返り、エラーにならない
     assert.ok(initial.json.items.every((it) => it.pad === ""), "pad が '' でない項目がある");
@@ -343,9 +376,10 @@ async function main() {
     // --- 元に戻す（72件・failed は ''） ---
     const restored = await client.post("/api/items", { items: seedItems, mode: "replace", by: "test" });
     const final = await client.get("/api/items?include_hidden=1");
-    await test("テスト後に72件・failed:'' へ戻せる", () => {
+    await test("テスト後に期限内の件数・failed:'' へ戻せる（締切切れはまた消える）", () => {
       assert.strictEqual(restored.json.count, 72);
-      assert.strictEqual(final.json.count, 72);
+      assert.strictEqual(final.json.count, seedAlive.length);
+      assert.strictEqual(final.json.purged.count, seedExpired.length);
       assert.ok(final.json.items.every((it) => it.failed === ""));
     });
 
@@ -354,15 +388,15 @@ async function main() {
     await test("GET /api/counter は未設定ならDBの応募済件数を初期候補として返す（書き込みなし）", () => {
       assert.strictEqual(kiri0.status, 200);
       assert.strictEqual(kiri0.json.ok, true);
-      assert.strictEqual(kiri0.json.count, 2, "seedの応募済は2件");
+      assert.strictEqual(kiri0.json.count, seedAppliedAlive, "seedの期限内の応募済は" + seedAppliedAlive + "件");
       assert.strictEqual(kiri0.json.initialized, false);
-      assert.strictEqual(kiri0.json.initial_candidate, 2);
+      assert.strictEqual(kiri0.json.initial_candidate, seedAppliedAlive);
       assert.strictEqual(kiri0.json.updated_at, null);
     });
 
     const kiri0b = await client.get("/api/counter");
     await test("GET を繰り返しても値は変わらない（読み取りは書き込まない）", () => {
-      assert.strictEqual(kiri0b.json.count, 2);
+      assert.strictEqual(kiri0b.json.count, seedAppliedAlive);
       assert.strictEqual(kiri0b.json.initialized, false);
     });
 
@@ -382,7 +416,7 @@ async function main() {
       assert.strictEqual(res.status, 401);
       assert.strictEqual(json.error, "bad_passcode");
       const now = await client.get("/api/counter");
-      assert.strictEqual(now.json.count, 2);
+      assert.strictEqual(now.json.count, seedAppliedAlive);
       assert.strictEqual(now.json.initialized, false);
     });
 
@@ -390,8 +424,8 @@ async function main() {
     await test("POST {delta:1} で1件加算（未設定なら応募済件数から続ける）", () => {
       assert.strictEqual(add1.status, 200);
       assert.strictEqual(add1.json.ok, true);
-      assert.strictEqual(add1.json.previous, 2);
-      assert.strictEqual(add1.json.count, 3);
+      assert.strictEqual(add1.json.previous, seedAppliedAlive);
+      assert.strictEqual(add1.json.count, seedAppliedAlive + 1);
       assert.strictEqual(add1.json.initialized, true);
       assert.strictEqual(add1.json.initialized_from_items, true);
       assert.strictEqual(add1.json.updated_by, "パッド");
@@ -399,21 +433,21 @@ async function main() {
       assert.ok(add1.json.updated_at, "updated_at が無い");
       assert.strictEqual(add1.json.history.length, 1);
       assert.strictEqual(add1.json.history[0].delta, 1);
-      assert.strictEqual(add1.json.history[0].count, 3);
+      assert.strictEqual(add1.json.history[0].count, seedAppliedAlive + 1);
     });
 
     const bulkAdd = await client.post("/api/counter", { delta: 7, by: "むぎ", note: "X懸賞7件応募" });
     await test("まとめて加算（delta:7）ができる", () => {
       assert.strictEqual(bulkAdd.status, 200);
-      assert.strictEqual(bulkAdd.json.previous, 3);
-      assert.strictEqual(bulkAdd.json.count, 10);
+      assert.strictEqual(bulkAdd.json.previous, seedAppliedAlive + 1);
+      assert.strictEqual(bulkAdd.json.count, seedAppliedAlive + 8);
       assert.strictEqual(bulkAdd.json.updated_by, "むぎ");
     });
 
     const readBack = await client.get("/api/counter");
     await test("加算後の値は GET で読み戻せる（保存されている）", () => {
       assert.strictEqual(readBack.status, 200);
-      assert.strictEqual(readBack.json.count, 10);
+      assert.strictEqual(readBack.json.count, seedAppliedAlive + 8);
       assert.strictEqual(readBack.json.initialized, true);
       assert.strictEqual(readBack.json.updated_by, "むぎ");
       assert.strictEqual(readBack.json.history.length, 2);
@@ -423,15 +457,15 @@ async function main() {
     const patched = await client.call("PATCH", "/api/counter", { delta: -2, by: "サイト" });
     await test("PATCH でも同じように加算できる（負のdeltaで減算）", () => {
       assert.strictEqual(patched.status, 200);
-      assert.strictEqual(patched.json.previous, 10);
-      assert.strictEqual(patched.json.count, 8);
+      assert.strictEqual(patched.json.previous, seedAppliedAlive + 8);
+      assert.strictEqual(patched.json.count, seedAppliedAlive + 6);
       assert.strictEqual(patched.json.updated_by, "サイト");
     });
 
     const setTo = await client.post("/api/counter", { set: 120, by: "わきさか" });
     await test("POST {set:120} で任意の整数に合わせられる", () => {
       assert.strictEqual(setTo.status, 200);
-      assert.strictEqual(setTo.json.previous, 8);
+      assert.strictEqual(setTo.json.previous, seedAppliedAlive + 6);
       assert.strictEqual(setTo.json.count, 120);
       assert.strictEqual(setTo.json.history[setTo.json.history.length - 1].set, 120);
     });
@@ -481,13 +515,104 @@ async function main() {
       assert.strictEqual(now.json.count, 0, "items の変更でカウンターが動いた");
       await client.del(made.json.item.no);
       const restoredItems = await client.get("/api/items?include_hidden=1");
-      assert.strictEqual(restoredItems.json.count, 72);
+      assert.strictEqual(restoredItems.json.count, seedAlive.length);
     });
 
     await test("GET, POST, PATCH 以外は 405", async () => {
       const out = await client.call("DELETE", "/api/counter", {});
       assert.strictEqual(out.status, 405);
       assert.strictEqual(out.json.error, "method_not_allowed");
+    });
+
+    // ================= 締切切れの自動完全削除 =================
+    const nowMs = Date.now();
+    const P_TIME = jstDateTime(nowMs - 3 * 3600 * 1000);   // 3時間前（時刻あり）
+    const P_DAY = jstDate(nowMs - 40 * 86400000);          // 40日前（日付だけ）
+    const F_DAY = jstDate(nowMs + 40 * 86400000);          // 40日後
+    const purgeSeed = [
+      { no: "901", name: "期限切れ・応募済み", deadline: P_TIME, status: "応募済（テスト）", owner: "むぎ" },
+      { no: "902", name: "期限切れ・未応募", deadline: P_DAY, status: "未応募", owner: "きなこ" },
+      { no: "903", name: "期限切れ・×", deadline: P_DAY, failed: "×", status: "未応募", owner: "パッド" },
+      { no: "904", name: "期限切れ・やらない（非表示）", deadline: P_DAY, owner: "やらない" },
+      { no: "905", name: "残る・要確認", deadline: "要確認" },
+      { no: "906", name: "残る・随時", deadline: "随時" },
+      { no: "907", name: "残る・先着", deadline: "先着" },
+      { no: "908", name: "残る・なくなり次第", deadline: "なくなり次第終了" },
+      { no: "909", name: "残る・空欄", deadline: "" },
+      { no: "910", name: "残る・年なし", deadline: "11/20" },
+      { no: "911", name: "残る・未来", deadline: F_DAY },
+      { no: "912", name: "残る・締切なし", deadline: "締切なし（新規会員限定・登録後5日以内などの条件あり）" },
+    ];
+    const importedPurge = await client.post("/api/items", { items: purgeSeed, mode: "replace", by: "test" });
+    await test("締切切れの検証用に12件を投入できる（投入自体は消さない）", () => {
+      assert.strictEqual(importedPurge.status, 200);
+      assert.strictEqual(importedPurge.json.count, 12);
+    });
+
+    redis.resetLog();
+    const firstRead = await client.get("/api/items?include_hidden=1");
+    await test("読み取りで締切切れだけが完全削除される（応募済み・×・やらないも消える）", () => {
+      assert.strictEqual(firstRead.status, 200);
+      assert.strictEqual(firstRead.json.count, 8);
+      assert.strictEqual(firstRead.json.purged.count, 4);
+      assert.deepStrictEqual(firstRead.json.purged.items.map((p) => p.no).sort(), ["901", "902", "903", "904"]);
+      assert.deepStrictEqual(firstRead.json.items.map((it) => it.no).sort(), ["905", "906", "907", "908", "909", "910", "911", "912"]);
+    });
+
+    await test("削除は Redis の HDEL で行われ、キリ番カウンターには触らない", () => {
+      const hdel = redis.log.find((c) => c[0] === "HDEL" && c[1] === "sweep:items");
+      assert.ok(hdel, "HDEL sweep:items が無い");
+      assert.deepStrictEqual(hdel.slice(2).sort(), ["901", "902", "903", "904"]);
+      assert.ok(!redis.log.some((c) => c[1] === "sweep:counter"), "カウンターのキーに触っている");
+    });
+
+    redis.resetLog();
+    const secondRead = await client.get("/api/items?include_hidden=1");
+    await test("期限切れ0件のときは余分な書き込みをしない（HDEL・SET を出さない）", () => {
+      assert.strictEqual(secondRead.json.count, 8);
+      assert.strictEqual(secondRead.json.purged.count, 0);
+      const writes = redis.log.filter((c) => ["HDEL", "HSET", "SET", "DEL", "RENAME"].includes(c[0]));
+      assert.deepStrictEqual(writes, [], "余分な書き込みがある: " + JSON.stringify(writes));
+    });
+
+    await test("削除された案件は GET /api/items/901 でも 404（もう無い）", async () => {
+      const gone = await client.get("/api/items/901");
+      assert.strictEqual(gone.status, 404);
+      assert.strictEqual(gone.json.error, "no_not_found");
+    });
+
+    const setKiri = await client.post("/api/counter", { set: 150, by: "test" });
+    const addExpired = await client.post("/api/items", {
+      item: { name: "期限切れ追加テスト", deadline: P_DAY, status: "応募済" },
+      by: "test",
+    });
+    redis.resetLog();
+    const afterPurge = await client.get("/api/items?include_hidden=1");
+    await test("締切切れを消してもキリ番カウンターはそのまま（応募済みを消しても減らない）", async () => {
+      assert.strictEqual(setKiri.json.count, 150);
+      assert.strictEqual(addExpired.status, 201);
+      assert.strictEqual(afterPurge.json.purged.count, 1);
+      assert.strictEqual(afterPurge.json.purged.items[0].name, "期限切れ追加テスト");
+      const kiri = await client.get("/api/counter");
+      assert.strictEqual(kiri.json.count, 150);
+      assert.ok(!redis.log.some((c) => c[0] === "SET" && c[1] === "sweep:counter"), "purge がカウンターを書き換えた");
+    });
+
+    await test("締切切れは重複扱いにならず、同じ内容をもう一度追加できる（重複チェック自体は生きている）", async () => {
+      const dup = { name: "重複テスト（期限切れ）", url: "https://example.com/purge-dup", deadline: P_DAY };
+      const first = await client.post("/api/items", { item: dup, by: "test" });
+      assert.strictEqual(first.status, 201);
+      const again = await client.post("/api/items", { item: dup, by: "test" });
+      assert.strictEqual(again.status, 201, "締切切れが残っていて duplicate(409) になった");
+      // 期限切れの1件目は消えているので、2件目も次の読み取りで1件だけ消える
+      const list = await client.get("/api/items?include_hidden=1");
+      assert.deepStrictEqual(list.json.purged.items.map((p) => p.name), [dup.name]);
+      assert.strictEqual(list.json.items.filter((it) => it.name === dup.name).length, 0);
+      const future = { name: "重複テスト（未来）", url: "https://example.com/purge-dup2", deadline: F_DAY };
+      assert.strictEqual((await client.post("/api/items", { item: future })).status, 201);
+      const dupFuture = await client.post("/api/items", { item: future });
+      assert.strictEqual(dupFuture.status, 409);
+      assert.strictEqual(dupFuture.json.error, "duplicate");
     });
   } finally {
     child.kill();
@@ -682,6 +807,66 @@ async function main() {
     assert.ok(html.includes('reqAt(COUNTER_API, "GET"'), "GET で読んでいない");
     assert.ok(html.includes("loadCounter(true);"), "読み込み時にカウンターを取りに行っていない");
     assert.ok(html.includes("render();\n  renderCounter();"), "タブ切替でカウンターを描き直していない");
+  });
+
+  // ================= 締切パース・期限切れ判定（lib/deadline.js） =================
+  const JST = 9 * 3600 * 1000;
+
+  await test("締切: 日付だけは JST 23:59:59.999、時刻ありはその分の終わり", () => {
+    assert.strictEqual(deadline.parseDeadlineMs("2026/11/21"), Date.UTC(2026, 10, 21, 23, 59, 59, 999) - JST);
+    assert.strictEqual(deadline.parseDeadlineMs("2026/11/22 11:59"), Date.UTC(2026, 10, 22, 11, 59, 59, 999) - JST);
+    assert.strictEqual(deadline.parseDeadlineMs("2026/12/2 23:59"), Date.UTC(2026, 11, 2, 23, 59, 59, 999) - JST);
+    assert.strictEqual(deadline.parseDeadlineMs("2026/11/21 必着"), Date.UTC(2026, 10, 21, 23, 59, 59, 999) - JST);
+    assert.strictEqual(deadline.parseDeadlineMs("2026/11/19（本日締切）"), Date.UTC(2026, 10, 19, 23, 59, 59, 999) - JST);
+    assert.strictEqual(deadline.parseDeadlineMs("応募2026/12/21（レシート有効12/06）"), Date.UTC(2026, 11, 21, 23, 59, 59, 999) - JST);
+    // 24:00 は翌日 0:00:59.999（既存画面と同じ）
+    assert.strictEqual(deadline.parseDeadlineMs("2026/11/30 24:00"), Date.UTC(2026, 11, 1, 0, 0, 59, 999) - JST);
+  });
+
+  await test("締切: 日付として読めないものは null（＝期限切れにしない）", () => {
+    const bads = ["", " ", "要確認", "未定", "随時", "先着", "なくなり次第終了",
+      "締切なし（新規会員限定・登録後5日以内などの条件あり）", "11/20", "12/31", "2026/11",
+      "2026/13/01", "2026/02/30", "2026/11/31", "2026/11/30 25:00", "2026/11/30 23:60"];
+    for (const s of bads) {
+      assert.strictEqual(deadline.parseDeadlineMs(s), null, JSON.stringify(s) + " を読めてしまった");
+      assert.strictEqual(deadline.isExpired(s, Date.UTC(2100, 0, 1)), false, JSON.stringify(s) + " を期限切れにした");
+    }
+    assert.strictEqual(deadline.parseDeadlineMs(null), null);
+    assert.strictEqual(deadline.parseDeadlineMs(undefined), null);
+  });
+
+  await test("期限切れ境界: JSTの日付が変わる瞬間・時刻指定の1秒手前と後", () => {
+    const endOfDay = Date.UTC(2026, 10, 22, 14, 59, 59, 999); // 2026/11/22 23:59:59.999 JST
+    assert.strictEqual(deadline.isExpired("2026/11/22", endOfDay - 1), false);
+    assert.strictEqual(deadline.isExpired("2026/11/22", endOfDay), false);
+    assert.strictEqual(deadline.isExpired("2026/11/22", endOfDay + 1), true);
+    const endOfMinute = Date.UTC(2026, 10, 22, 2, 59, 59, 999); // 2026/11/22 11:59:59.999 JST
+    assert.strictEqual(deadline.isExpired("2026/11/22 11:59", endOfMinute - 1), false);
+    assert.strictEqual(deadline.isExpired("2026/11/22 11:59", endOfMinute), false);
+    assert.strictEqual(deadline.isExpired("2026/11/22 11:59", endOfMinute + 1), true);
+    // 同じ日の 11:59 より前はまだ消さない
+    assert.strictEqual(deadline.isExpired("2026/11/22 11:59", Date.UTC(2026, 10, 22, 2, 0, 0)), false);
+    // 前日 23:59:59 JST はまだ有効
+    assert.strictEqual(deadline.isExpired("2026/11/22", Date.UTC(2026, 10, 21, 14, 59, 59, 999)), false);
+  });
+
+  await test("締切: 画面の parseDeadline と同じ日時を読む（画面と削除の食い違いを防ぐ）", () => {
+    const samples = ["2026/11/30 23:59", "2026/12/2 23:59", "2026/11/21 必着", "2026/11/30",
+      "2027/01/11 24:00", "2026/11/19 23:59（本日）", "2026/11/30（コード入力12/15）",
+      "応募2026/12/21（レシート有効12/06）", "2026/11/24（公式表記：11月24日まで・時刻記載なし）"];
+    for (const s of samples) {
+      const serverMs = deadline.parseDeadlineMs(s);
+      const screen = logic.parseDeadline(s);
+      assert.ok(screen instanceof Date, s + " を画面が読めていない");
+      // 画面はブラウザのローカル時刻で作るので、壁時計（JST想定）の成分で比べる
+      const screenWall = Date.UTC(screen.getFullYear(), screen.getMonth(), screen.getDate(), screen.getHours(), screen.getMinutes(), screen.getSeconds());
+      assert.strictEqual(serverMs + JST - 999, screenWall, s + " の解釈が画面と違う");
+    }
+    // 読めないものは両方 null
+    for (const s of ["要確認", "随時", "締切なし（新規会員限定・登録後5日以内などの条件あり）", "11/20"]) {
+      assert.strictEqual(deadline.parseDeadlineMs(s), null);
+      assert.strictEqual(logic.parseDeadline(s), null);
+    }
   });
 
   console.log("");

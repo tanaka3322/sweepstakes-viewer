@@ -8,6 +8,7 @@ const http = require("http");
 function createFakeRedis() {
   const strings = new Map();   // key -> string
   const hashes = new Map();    // key -> Map(field -> value)
+  const log = [];              // 届いたコマンドの記録（テストから redis.log で見る）
 
   function hash(key) {
     if (!hashes.has(key)) hashes.set(key, new Map());
@@ -15,6 +16,7 @@ function createFakeRedis() {
   }
 
   function run(cmd) {
+    if (Array.isArray(cmd)) log.push(cmd.map((v) => String(v)));
     if (!Array.isArray(cmd) || !cmd.length) return { error: "ERR empty command" };
     const name = String(cmd[0]).toUpperCase();
     const args = cmd.slice(1).map((v) => String(v));
@@ -94,6 +96,8 @@ function createFakeRedis() {
 
   return {
     server,
+    log,
+    resetLog() { log.length = 0; },
     listen() {
       return new Promise((resolve) => {
         server.listen(0, "127.0.0.1", () => resolve(server.address().port));

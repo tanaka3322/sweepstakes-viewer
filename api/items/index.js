@@ -1,6 +1,7 @@
 'use strict';
 // GET  /api/items      … 全件取得（?q= 名前・主催の部分一致／?include_hidden=1 で「やらない」「応募しない」も含む／?failed=1 で「×」だけ）
-// POST /api/items      … 1件追加（No省略時は自動採番）／{items:[…],mode:"replace"|"merge"} でまとめて投入
+//                        読み取りのたびに締切切れ（JST）を Redis から完全削除し、消した分を purged で返す
+// POST /api/items      … 1件追加（No省略時は自動採番。追加前に締切切れを片付ける）／{items:[…],mode:"replace"|"merge"} でまとめて投入
 
 const store = require('../../lib/store');
 const { send, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
@@ -47,7 +48,9 @@ module.exports = async (req, res) => {
     }
 
     if (method === 'GET') {
-      let items = await store.listItems();
+      // 読み取りのたびに締切切れを Redis から完全削除する（期限切れ0件なら書き込みなし）
+      const purge = await store.purgeExpired();
+      let items = purge.remaining;
       const includeHidden = String(query.include_hidden || '') === '1';
       if (!includeHidden) {
         items = items.filter((it) => !store.HIDDEN_OWNERS.includes(String(it.owner || '').trim()));
@@ -63,6 +66,8 @@ module.exports = async (req, res) => {
         count: items.length,
         items,
         updated_at: meta.updated_at || null,
+        // この取得で実際に消した締切切れ（0件なら count:0）。消した中身も返して確認できるようにする
+        purged: { count: purge.purged.length, items: purge.purged },
       });
     }
 
