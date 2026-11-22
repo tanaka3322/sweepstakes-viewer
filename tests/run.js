@@ -72,6 +72,7 @@ function loadCardHtml(html) {
     TAB: "assigned",
     OWNER_CHOICES: ["本人", "むぎ", "きなこ", "パッド"],
     CAP_LABEL: logic.CAP_LABEL,
+    CAP_SHORT: logic.CAP_SHORT,
     BUSY: new Set(),
     isUnassigned: logic.isUnassigned,
     isDone: logic.isDone,
@@ -211,6 +212,24 @@ async function main() {
       assert.strictEqual(out.json.error, "bad_passcode");
     });
 
+    // --- 検索（?q=）は No でも当たる ---
+    await test("API: ?q= は No（272・No.272・#272・no272）でも当たる", async () => {
+      const no = initial.json.items[5].no;
+      for (const q of [no, "No." + no, "no." + no, "#" + no, "no" + no]) {
+        const out = await client.get("/api/items?include_hidden=1&q=" + encodeURIComponent(q));
+        assert.strictEqual(out.status, 200, q + " でエラー");
+        assert.ok(out.json.items.some((it) => it.no === no), q + " で No." + no + " が返らない");
+      }
+    });
+
+    await test("API: ?q= は名前・主催の部分一致も今までどおり", async () => {
+      const named = await client.get("/api/items?include_hidden=1&q=" + encodeURIComponent("ピルクル"));
+      assert.ok(named.json.count >= 1, "名前の検索が効かない");
+      assert.ok(named.json.items.some((it) => it.no === "1"));
+      const none = await client.get("/api/items?include_hidden=1&q=999999");
+      assert.strictEqual(none.json.count, 0, "存在しない No が0件にならない");
+    });
+
     // --- failed の設定・解除 ---
     const before2 = initial.json.items.find((it) => it.no === "2");
     const set2 = await client.patch("2", { failed: "×", by: "test" });
@@ -317,6 +336,76 @@ async function main() {
       assert.strictEqual(out.json.updated, 2);
       const list = await client.get("/api/items?failed=1");
       assert.strictEqual(list.json.count, 0);
+    });
+
+    // --- できなかった理由（failed_reason） ---
+    const frUsed = new Set(["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "999"]);
+    const frSpare = initial.json.items.map((it) => it.no).filter((no) => !frUsed.has(no));
+    const frA = frSpare[0];
+    const frB = frSpare[1];
+
+    await test("PATCH で failed=× と理由を一緒に保存でき、読み戻せる", async () => {
+      const out = await client.patch(frA, { failed: "×", failed_reason: "  画像認証で止まった  ", by: "test" });
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.json.item.failed, "×");
+      assert.strictEqual(out.json.item.failed_reason, "画像認証で止まった", "前後の空白が残っている");
+      const got = await client.get("/api/items/" + frA);
+      assert.strictEqual(got.json.item.failed_reason, "画像認証で止まった");
+      const listed = await client.get("/api/items?failed=1&include_hidden=1");
+      const hit = listed.json.items.find((it) => it.no === frA);
+      assert.ok(hit, "×タブの一覧に理由つきの案件が無い");
+      assert.strictEqual(hit.failed_reason, "画像認証で止まった");
+    });
+
+    await test("×を解除すると理由も自動で消える", async () => {
+      const out = await client.patch(frA, { failed: "", by: "test" });
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.json.item.failed, "");
+      assert.strictEqual(out.json.item.failed_reason, "", "理由が残っている");
+    });
+
+    await test("×のまま理由だけ書き換え・消せる（failed は変わらない）", async () => {
+      await client.patch(frA, { failed: "×", failed_reason: "1回目" });
+      const changed = await client.patch(frA, { failed_reason: "2回目" });
+      assert.strictEqual(changed.json.item.failed, "×");
+      assert.strictEqual(changed.json.item.failed_reason, "2回目");
+      const cleared = await client.patch(frA, { failed_reason: "" });
+      assert.strictEqual(cleared.json.item.failed, "×");
+      assert.strictEqual(cleared.json.item.failed_reason, "");
+      await client.patch(frA, { failed: "" });
+    });
+
+    await test("理由は500文字までに切り詰める", async () => {
+      const out = await client.patch(frB, { failed: "×", failed_reason: "あ".repeat(600) });
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.json.item.failed_reason.length, 500);
+      await client.patch(frB, { failed: "" });
+    });
+
+    await test("新規追加（POST）でも failed_reason を指定でき、未指定なら ''", async () => {
+      const made = await client.post("/api/items", {
+        item: { name: "テスト用(理由あり)", sponsor: "テスト", deadline: "2026/12/31 23:59", failed: "×", failed_reason: "CAPTCHA" },
+        by: "test",
+      });
+      assert.strictEqual(made.status, 201);
+      assert.strictEqual(made.json.item.failed_reason, "CAPTCHA");
+      const plain = await client.post("/api/items", {
+        item: { name: "テスト用(理由なし)", sponsor: "テスト", deadline: "2026/12/31 23:59" },
+        by: "test",
+      });
+      assert.strictEqual(plain.json.item.failed_reason, "");
+      await client.del(made.json.item.no);
+      await client.del(plain.json.item.no);
+    });
+
+    await test("bulk でも failed_reason をまとめて更新できる", async () => {
+      const out = await client.post("/api/items/bulk", {
+        updates: [{ no: frA, failed: "×", failed_reason: "一括で入れた理由" }],
+        by: "bulk-test",
+      });
+      assert.strictEqual(out.json.updated, 1);
+      assert.strictEqual(out.json.items[0].failed_reason, "一括で入れた理由");
+      await client.patch(frA, { failed: "" });
     });
 
     // --- パッド ---
@@ -735,6 +824,73 @@ async function main() {
 
   // 画面HTMLの構造（タブ・フィルター・ボタンの取りこぼし防止）
   const html = fs.readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+
+  // ================= 未振り分けの並び順（締切が近い順） =================
+  await test("未振り分け: 締切が近い順（昇順）・読めない締切は末尾", () => {
+    const list = logic.decorate([
+      Object.assign({}, baseItem, { no: "31", deadline: "2026/12/09 17:00" }),
+      Object.assign({}, baseItem, { no: "32", deadline: "随時" }),
+      Object.assign({}, baseItem, { no: "33", deadline: "2026/11/23 23:59" }),
+      Object.assign({}, baseItem, { no: "34", deadline: "" }),
+      Object.assign({}, baseItem, { no: "35", deadline: "2026/11/25 10:00" }),
+    ], now);
+    assert.deepStrictEqual(logic.sortForTab(list, "unassigned").map((it) => it.no),
+      ["33", "35", "31", "32", "34"], "締切昇順→読めないものが末尾になっていない");
+  });
+
+  await test("未振り分け: 同じ締切は No の小さい順（安定）", () => {
+    const list = logic.decorate([
+      Object.assign({}, baseItem, { no: "42", deadline: "2026/11/25 23:59" }),
+      Object.assign({}, baseItem, { no: "7", deadline: "2026/11/25 23:59" }),
+      Object.assign({}, baseItem, { no: "100", deadline: "2026/11/25 23:59" }),
+    ], now);
+    assert.deepStrictEqual(logic.sortForTab(list, "unassigned").map((it) => it.no), ["7", "42", "100"]);
+  });
+
+  await test("未振り分け以外のタブは従来どおり（sortForTab は sortForList と同じ）", () => {
+    const list = logic.decorate([
+      Object.assign({}, baseItem, { no: "51", deadline: "2026/12/09 17:00" }),
+      Object.assign({}, baseItem, { no: "52", deadline: "2026/11/10 23:59" }),
+      Object.assign({}, baseItem, { no: "53", deadline: "2026/11/25 23:59" }),
+    ], now);
+    for (const tab of ["assigned", "done", "daily", "failed", "skip"]) {
+      assert.deepStrictEqual(logic.sortForTab(list, tab).map((it) => it.no),
+        logic.sortForList(list).map((it) => it.no), tab + " の並びが従来と違う");
+    }
+  });
+
+  await test("画面: 未振り分けは締切順ソート（sortForTab）を通している", () => {
+    assert.ok(html.includes("LOGIC.sortForTab(list, TAB)"), "画面が sortForTab を使っていない");
+    assert.ok(!html.includes("return LOGIC.sortForList(list);"), "古い並べ替えが残っている");
+  });
+
+  // ================= No 検索 =================
+  await test("No検索: 「272」「No.272」「#272」「no272」「全角」で No に当たる", () => {
+    const it = { no: "272", name: "テスト懸賞", sponsor: "主催会社" };
+    for (const q of ["272", "No.272", "no.272", "No272", "no272", "#272", "ＮＯ．２７２", " 272 "]) {
+      assert.strictEqual(logic.matchesQuery(it, q), true, q + " が No.272 に当たらない");
+    }
+    assert.strictEqual(logic.matchesQuery(it, "273"), false, "273 が No.272 に当たっている");
+    assert.strictEqual(logic.matchesQuery({ no: "7", name: "x" }, "272"), false);
+    assert.strictEqual(logic.matchesQuery(it, ""), true, "空欄は全件（絞らない）");
+  });
+
+  await test("No検索: 数字だけは No の部分一致も拾い、名前・主催の検索は今までどおり", () => {
+    assert.strictEqual(logic.matchesQuery({ no: "272", name: "x" }, "27"), true, "部分一致しない");
+    assert.strictEqual(logic.matchesQuery({ no: "1270", name: "x" }, "270"), true, "部分一致しない");
+    assert.strictEqual(logic.matchesQuery({ no: "7", name: "ピルクル 8本入り" }, "ピルクル"), true);
+    assert.strictEqual(logic.matchesQuery({ no: "7", name: "x", sponsor: "ヤクルト" }, "ヤクルト"), true);
+    assert.strictEqual(logic.matchesQuery({ no: "7", name: "現金1万円が当たる" }, "現金1万円"), true);
+    // 名前に数字が混ざる語で No が大量に当たらない（No検索は数字だけ／No.表記のときだけ）
+    assert.strictEqual(logic.matchesQuery({ no: "1000", name: "x" }, "現金1万円"), false);
+  });
+
+  await test("画面: 検索欄は No でも絞り込め、プレースホルダも No を案内する", () => {
+    assert.ok(html.includes("list.filter(it => LOGIC.matchesQuery(it, q))"), "画面が No 検索を使っていない");
+    assert.ok(html.includes('placeholder="No.・キャンペーン名・主催で検索"'), "検索欄の案内が No になっていない");
+    assert.ok(!html.includes('placeholder="キャンペーン名・主催で検索"'), "古い案内が残っている");
+  });
+
   await test("画面: ×タブ・人別フィルター・×ボタン・ロジック読み込みがある", () => {
     assert.ok(html.includes('data-tab="failed"'), "×タブが無い");
     assert.ok(html.includes('id="filter"'), "人別フィルターが無い");
@@ -751,6 +907,81 @@ async function main() {
     assert.ok(html.includes('const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];'), "OWNER_CHOICES にパッドが無い");
     assert.ok(html.includes('if(who === "パッド") return String(it.pad ?? "").trim();'), "capVal が pad を見ていない");
     assert.ok(html.includes("むぎ・きなこ・パッド欄"), "凡例がパッドを説明していない");
+  });
+
+  await test("画面: 担当ボタンは4列＋下2列の固定グリッドで、どのカードでも同じ位置・同じ大きさ", () => {
+    assert.ok(html.includes("grid-template-columns:repeat(4, minmax(0, 1fr))"), "4列の固定グリッドになっていない");
+    assert.ok(!html.includes("flex-wrap:wrap; gap:6px; margin-top:10px"), "折り返しの flex が残っている");
+    assert.ok(html.includes(".assign button{ width:100%; min-width:0; height:48px;"), "ボタンの高さが固定されていない");
+    assert.ok(html.includes("white-space:nowrap; overflow:hidden;"), "はみ出し・折り返しの指定が無い");
+    assert.ok(html.includes(".assign button.skip, .assign button.fail, .assign button.unfail{ grid-column:span 2;"),
+      "下段2つのボタンが span 2 になっていない");
+    assert.ok(html.includes("height:44px;"), "下段のボタンの高さが固定されていない");
+    // 色分け（1=青・2=黄・3=赤）と太い黒枠はそのまま
+    for (const keep of [".assign button.capv1{", ".assign button.capv2{", ".assign button.capv3{", ".assign button.cur{"]) {
+      assert.ok(html.includes(keep), keep + " が無い");
+    }
+    assert.ok(html.includes(".assign button.cur{ outline:3px solid #22201c;"), "太い黒枠が変わっている");
+  });
+
+  await test("画面（実描画）：担当ボタンは名前と可否の2行固定で、可否の言葉で大きさが変わらない", () => {
+    const card = loadCardHtml(html);
+    const it = { no: "10", name: "テスト", deadline: "2026/12/09 17:00", owner: "むぎ",
+      mugi: "1", kinako: "2", pad: "3", _left: 17 };
+    const out = card(it);
+    // 担当ボタンは4人（＋やらない）で5個、×ボタンも同じカードにある
+    assert.strictEqual((out.match(/<button type="button" class="[^"]*" data-no="10" data-owner=/g) || []).length, 5);
+    for (const [who, cap, cls] of [["本人", "—", ""], ["むぎ", "できる", "capv1 cur"], ["きなこ", "たぶん", "capv2"], ["パッド", "できない", "capv3"]]) {
+      const expect = '<button type="button" class="' + cls + '" data-no="10" data-owner="' + who + '"'
+        + ' aria-label="担当を「' + who + '」にする' + (cap === "—" ? "" : "（" + (cap === "たぶん" ? "たぶんできる" : cap) + "）") + '">'
+        + '<span class="nm">' + who + '</span><span class="cap' + (cap === "—" ? " none" : "") + '">' + cap + "</span></button>";
+      assert.ok(out.includes(expect), who + " のボタンが想定と違う");
+    }
+    // 長い言葉（できない・たぶん）でも2行のまま崩れない
+    assert.ok(!out.includes("（できる）</button>"), "旧来の1行ラベルが残っている");
+    const empty = card({ no: "11", name: "未入力", deadline: "2026/12/09 17:00", _left: 17 });
+    assert.strictEqual((empty.match(/<span class="cap none">—<\/span>/g) || []).length, 4, "可否未入力の4人が — になっていない");
+    // クリックに使う data-no / data-owner / data-failed はそのまま
+    assert.ok(out.includes('data-no="10" data-owner="やらない"'), "やらないボタンが壊れている");
+    assert.ok(out.includes('data-no="10" data-failed="×"'), "×ボタンが壊れている");
+  });
+
+  await test("画面: できなかった理由をカード上（×チップの下）に赤い枠で出し、esc() を通す", () => {
+    assert.ok(html.includes('<div class="reason"><b>できなかった理由：</b>'), "理由の表示枠が無い");
+    assert.ok(html.includes("esc(failReason)"), "理由を esc() に通していない");
+    assert.ok(html.includes("const failReason = String(it.failed_reason || \"\").trim();"), "理由を読んでいない");
+    assert.ok(html.includes(".reason{"), "理由のスタイルが無い");
+    assert.ok(html.includes("border-left:4px solid #c62828;"), "赤系の目立つ枠が無い");
+
+    const card = loadCardHtml(html);
+    const shown = card({ no: "20", name: "A", failed: "×", failed_reason: "画像認証で止まった", _left: 3 });
+    assert.ok(shown.includes('<div class="reason"><b>できなかった理由：</b>画像認証で止まった</div>'), "理由が出ていない");
+    const blank = card({ no: "21", name: "B", failed: "×", failed_reason: "   ", _left: 3 });
+    assert.ok(!blank.includes('class="reason"'), "空の理由で枠が出ている");
+    const unset = card({ no: "22", name: "C", failed: "×", _left: 3 });
+    assert.ok(!unset.includes('class="reason"'), "理由が無いのに枠が出ている");
+    const evil = card({ no: "23", name: "D", failed: "×", failed_reason: '<img src=x onerror="alert(1)">', _left: 3 });
+    assert.ok(!evil.includes("<img src=x"), "理由がエスケープされていない");
+    assert.ok(evil.includes("&lt;img src=x"), "エスケープ結果が想定と違う");
+  });
+
+  await test("画面: ×にするとき理由を聞き、解除で理由もクリアする PATCH を送る", () => {
+    assert.ok(html.includes('window.prompt("できなかった理由を書いてください'), "理由の入力が無い");
+    assert.ok(html.includes('if(input === null) return;'), "プロンプトをキャンセルしても書き込んでいる");
+    assert.ok(html.includes('{ failed: "×", failed_reason: reason, by: "サイト" }'), "理由つきの PATCH になっていない");
+    assert.ok(html.includes('{ failed: "", failed_reason: "", by: "サイト" }'), "解除で理由を消していない");
+    assert.ok(html.includes("it.failed_reason = before.failed_reason;"), "失敗時に理由を元に戻していない");
+    assert.deepStrictEqual(logic.detailPairs({ failed_reason: "理由" }), [{ label: "×の理由", value: "理由" }]);
+  });
+
+  await test("詳細欄: ×の理由があるときだけ「×の理由」を返す", () => {
+    assert.deepStrictEqual(logic.detailPairs({ failed_reason: "CAPTCHA" }), [{ label: "×の理由", value: "CAPTCHA" }]);
+    assert.deepStrictEqual(logic.detailPairs({ failed_reason: "  " }), []);
+    assert.deepStrictEqual(logic.detailPairs({ failed: "×" }), []);
+    assert.deepStrictEqual(logic.detailPairs({ evidence: "公式", failed_reason: "画像認証" }), [
+      { label: "根拠", value: "公式" },
+      { label: "×の理由", value: "画像認証" },
+    ]);
   });
 
   await test("登録者: created_by を読み、空欄・未設定は空文字（旧データに空バッジを出さない）", () => {
@@ -926,11 +1157,34 @@ async function main() {
     assert.ok(html.includes('id="kiriChipCount"'), "ヘッダーの常時表示が無い");
     assert.ok(html.includes(".kiri-seg .off{"), "消灯セグメントのスタイルが無い");
     assert.ok(html.includes(".kiri-seg .on{"), "点灯セグメントのスタイルが無い");
-    assert.ok(html.includes("#0c2814"), "消灯セグメントの色（うっすら暗い緑）が無い");
+    assert.ok(html.includes("#07140b"), "消灯セグメントの色（背景に溶ける暗い緑）が無い");
     assert.ok(html.includes("#19ff4b"), "点灯セグメントの蛍光緑が無い");
     assert.ok(html.includes('viewBox="0 0 100 180"'), "7セグのSVGを描いていない");
     assert.ok(html.includes("function digitSvg("), "桁のSVG生成が無い");
     assert.ok(html.includes("LOGIC.formatCounter("), "ゼロ埋め関数を使っていない");
+  });
+
+  await test("画面: 7セグは太いセグメント・軽い傾き・先行ゼロは暗くで読みやすく", () => {
+    assert.ok(html.includes("const T = 18;"), "セグメントが太くなっていない（T=18）");
+    assert.ok(html.includes("const G = 3;"), "セグメントのすき間が無い");
+    assert.ok(html.includes("skewX(-2deg)"), "傾きが強すぎる／軽い傾きになっていない");
+    assert.ok(!html.includes("skewX(-5deg)"), "強い斜め（skewX(-5deg)）が残っている");
+    assert.ok(html.includes("drop-shadow(0 0 2px rgba(25,255,75,.45))"), "滲み（drop-shadow）が強すぎる");
+    assert.ok(!html.includes("drop-shadow(0 0 10px"), "強い二重の滲みが残っている");
+    assert.ok(html.includes(".kiri-seg svg.lead .on{"), "先行ゼロを暗くするスタイルが無い");
+    assert.strictEqual(logic.leadZeros("000197"), 3);
+    assert.strictEqual(logic.leadZeros("000000"), 5);
+    assert.strictEqual(logic.leadZeros("197"), 0);
+    assert.strictEqual(logic.leadZeros("000100"), 3, "000100 は先頭3桁が先行ゼロ");
+    assert.strictEqual(logic.leadZeros(""), 0);
+    assert.ok(html.includes("const lead = LOGIC.leadZeros(text);"), "7セグの先行ゼロ判定を使っていない");
+    assert.ok(html.includes("digitSvg(ch, i < lead)"), "先行ゼロを暗く描いていない");
+    // 下の「累計応募数は ○○ 件です！」は大きめ・先行ゼロなしで出す
+    assert.ok(html.includes(".kiri-num{") && html.includes("font-size:20px"), "累計応募数の数字が大きくない");
+    assert.ok(html.includes("plain.textContent = String(n);"), "累計応募数に先行ゼロが付いたまま");
+    assert.ok(html.includes("chip.textContent = String(n);"), "ヘッダーのチップに先行ゼロが付いたまま");
+    // ヘッダーのチップも読める大きさ
+    assert.ok(html.includes(".kiri-chip b{ font-size:17px"), "チップの数字が小さいまま");
   });
 
   await test("画面: 手動入力（＋1・＋まとめて・数値を合わせる）は無い＝表示専用", () => {
@@ -943,7 +1197,9 @@ async function main() {
     }
     assert.ok(!html.includes("{ delta: 1"), "画面から加算を送っている");
     assert.ok(!html.includes("{ set: Number(v)"), "画面から数値合わせを送っている");
-    assert.ok(!html.includes("window.prompt"), "数値入力のプロンプトが残っている");
+    // 数値入力のプロンプトは無い。プロンプトは「できなかった理由」の1か所だけ。
+    assert.strictEqual((html.match(/window\.prompt\(/g) || []).length, 1, "数値入力などのプロンプトが残っている");
+    assert.ok(html.includes("できなかった理由を書いてください"), "理由入力のプロンプトが無い");
     assert.ok(!html.includes('reqAt(COUNTER_API, "POST"'), "画面からカウンターへ書き込んでいる");
   });
 

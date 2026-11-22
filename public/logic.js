@@ -33,6 +33,8 @@
 
   // 可否（1/2/3）の言い換え。画面の担当ボタンと詳細欄で同じものを使う。
   var CAP_LABEL = { "1": "できる", "2": "たぶんできる", "3": "できない" };
+  // 担当ボタンの2行目に出す短い言い換え（4列に並べても折り返さない長さ）。
+  var CAP_SHORT = { "1": "できる", "2": "たぶん", "3": "できない" };
 
   function pad2(n) { return n < 10 ? "0" + n : "" + n; }
   // 時刻（ISO）を JST の "YYYY/MM/DD HH:MM" に。読めなければ空文字。
@@ -63,6 +65,8 @@
     if (caps.length) rows.push({ label: "可否", value: caps.join(" ／ ") });
     var ev = String(o.evidence || "").trim();
     if (ev) rows.push({ label: "根拠", value: ev });
+    var fr = String(o.failed_reason || "").trim();
+    if (fr) rows.push({ label: "×の理由", value: fr });
     var made = [creatorOf(o), fmtJst(o.created_at)].filter(Boolean).join(" ／ ");
     if (made) rows.push({ label: "登録", value: made });
     var mod = [String(o.updated_by || "").trim(), fmtJst(o.updated_at)].filter(Boolean).join(" ／ ");
@@ -128,6 +132,35 @@
     return list.filter(function (it) { return ownerOf(it) === who; });
   }
 
+  // ===== 検索（No・キャンペーン名・主催） =====
+  // 「272」「No.272」「#272」「no272」「ＮＯ．２７２」のどれでも No に当たるようにする。
+  // 全角の英数字・記号（ＮＯ．２７２）は半角に直してから見る。
+  // ※ api/items/index.js の matchesQuery と同じ規則（画面とAPIで揃える）。
+  function toHalfDigits(s) {
+    return String(s == null ? "" : s)
+      .replace(/[\uFF01-\uFF5E]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/\u3000/g, " ");
+  }
+  function matchesQuery(item, q) {
+    var needle = toHalfDigits(q).trim().toLowerCase();
+    if (!needle) return true;
+    var o = item || {};
+    if (String(o.name || "").toLowerCase().indexOf(needle) >= 0) return true;
+    if (String(o.sponsor || "").toLowerCase().indexOf(needle) >= 0) return true;
+    var no = toHalfDigits(o.no == null ? "" : o.no).trim();
+    if (!no) return false;
+    // 「272」「#272」「No.272」「no272」だけを No 検索として扱う
+    // （名前に数字が混ざる語で No が大量に当たらないように）
+    var m = needle.match(/^(?:no[.\s:：]*|#)?(\d+)$/);
+    if (!m) return false;
+    var digits = m[1];
+    if (no === digits) return true;
+    // 先頭ゼロの違い（0272 と 272）を吸収
+    if (String(parseInt(no, 10)) === String(parseInt(digits, 10))) return true;
+    return no.indexOf(digits) >= 0;   // 数字だけの入力は No の部分一致も拾う
+  }
+
+  // ===== 並び順 =====
   // 画面表示用に締切を計算してから、期限切れを末尾・残りは締切が近い順に並べる
   function decorate(items, now) {
     var n = now || new Date();
@@ -146,6 +179,41 @@
       if (b._dl) return 1;
       return 0;
     });
+  }
+
+  // No の数値（並べ替えの同着処理用）。数字が無ければ最後に回す。
+  function noKey(it) {
+    var m = String((it && it.no) == null ? "" : it.no).match(/\d+/);
+    return m ? parseInt(m[0], 10) : Number.POSITIVE_INFINITY;
+  }
+
+  // 締切が近い順（昇順）。日付として読めない締切（随時・要確認・空欄など）は末尾。
+  // 同じ締切（またはともに読めない）のときは No の小さい順で安定させる。
+  function compareDeadlineAsc(a, b) {
+    var ad = a && a._dl !== undefined && a._dl !== null ? a._dl : parseDeadline(a && a.deadline);
+    var bd = b && b._dl !== undefined && b._dl !== null ? b._dl : parseDeadline(b && b.deadline);
+    if (!ad !== !bd) return ad ? -1 : 1;
+    if (ad && bd && ad.getTime() !== bd.getTime()) return ad.getTime() - bd.getTime();
+    var na = noKey(a);
+    var nb = noKey(b);
+    if (na !== nb) return na < nb ? -1 : 1;
+    return String((a && a.no) || "").localeCompare(String((b && b.no) || ""));
+  }
+
+  // タブごとの並び順。未振り分けは「締切が近い順」で見たいので締切昇順にする。
+  function sortForTab(list, tab) {
+    var arr = (list || []).slice();
+    if (tab === "unassigned") return arr.sort(compareDeadlineAsc);
+    return sortForList(arr);
+  }
+
+  // 7セグ表示で「先行ゼロ」とみなす桁数。"000197" → 3（左の 000 が先行ゼロ）。
+  // 値が 0 のときは最後の1桁だけ点灯扱いにする（"000000" → 5）。
+  function leadZeros(text) {
+    var s = String(text == null ? "" : text);
+    var i = 0;
+    while (i < s.length - 1 && s.charAt(i) === "0") i += 1;
+    return i;
   }
 
   // 7セグ表示用のゼロ埋め。59 → "000059"（width 既定6桁）。
@@ -190,6 +258,9 @@
     ownerOf: ownerOf,
     creatorOf: creatorOf,
     CAP_LABEL: CAP_LABEL,
+    CAP_SHORT: CAP_SHORT,
+    matchesQuery: matchesQuery,
+    toHalfDigits: toHalfDigits,
     fmtJst: fmtJst,
     detailPairs: detailPairs,
     isSkip: isSkip,
@@ -208,6 +279,10 @@
     sevenSeg: sevenSeg,
     decorate: decorate,
     sortForList: sortForList,
+    sortForTab: sortForTab,
+    compareDeadlineAsc: compareDeadlineAsc,
+    noKey: noKey,
+    leadZeros: leadZeros,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

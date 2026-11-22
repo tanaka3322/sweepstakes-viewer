@@ -20,7 +20,8 @@
   .refresh:active{ opacity:.7; }
   .meta{ font-size:12px; color:var(--muted); margin-top:3px; }
   /* ===== 応募キリ番カウンター（7セグ風・表示専用） =====
-     懐かしいキリ番カウンターの見た目：銀〜水色のメタリック枠＋黒い液晶＋蛍光緑の7セグ。 */
+     懐かしいキリ番カウンターの見た目：銀〜水色のメタリック枠＋黒い液晶＋蛍光緑の7セグ。
+     数字の読みやすさ優先：消灯はほぼ背景に溶けさせ、点灯は滲ませず輪郭をはっきり。 */
   .kiri-hero{ background:linear-gradient(180deg,#f2f6fa 0%,#dde6ee 55%,#cfdae5 100%);
               border-bottom:1px solid #b9c7d4; padding:9px 10px 11px; text-align:center; }
   .kiri-eyebrow{ font-size:11.5px; font-weight:800; letter-spacing:.12em; color:#4b5d6e; }
@@ -30,32 +31,35 @@
                box-shadow:0 3px 0 #7c93a8, 0 7px 16px rgba(26,47,68,.28), inset 0 1px 0 #fff, inset 0 -1px 0 rgba(0,0,0,.15); }
   .kiri-lcd{ position:relative; overflow:hidden; border-radius:7px; padding:9px 8px 7px;
              border:1px solid #1d3346;
-             background:radial-gradient(120% 140% at 50% 0%, #0b1710 0%, #050b08 60%, #020503 100%);
-             box-shadow:inset 0 2px 10px #000, inset 0 0 22px rgba(0,255,70,.08); }
+             background:radial-gradient(120% 140% at 50% 0%, #08120a 0%, #040906 60%, #010302 100%);
+             box-shadow:inset 0 2px 10px #000, inset 0 0 18px rgba(0,255,70,.05); }
   .kiri-lcd::after{ content:""; position:absolute; inset:0; pointer-events:none; border-radius:7px;
-             background:linear-gradient(115deg, rgba(255,255,255,.16) 0%, rgba(255,255,255,.04) 26%, rgba(255,255,255,0) 46%); }
+             background:linear-gradient(115deg, rgba(255,255,255,.13) 0%, rgba(255,255,255,.03) 26%, rgba(255,255,255,0) 46%); }
   .kiri-seg{ --seg-h:clamp(46px,18vw,92px);
              display:flex; align-items:center; justify-content:center; gap:clamp(3px,1.4vw,9px); }
   /* 桁の比率は viewBox と同じ 100:180 に固定する（画面幅で高さだけ伸縮） */
   .kiri-seg svg{ display:block; flex:0 0 auto; height:var(--seg-h); width:calc(var(--seg-h) * 0.5556);
-                 transform:skewX(-5deg); }
-  .kiri-seg .off{ fill:#0c2814; }
-  .kiri-seg .on{ fill:#19ff4b;
-             filter:drop-shadow(0 0 4px rgba(25,255,75,.85)) drop-shadow(0 0 10px rgba(25,255,75,.35)); }
+                 transform:skewX(-2deg); }
+  /* 消灯セグメントは背景に溶かす（うっすら見える程度） */
+  .kiri-seg .off{ fill:#07140b; }
+  /* 点灯セグメントは明るい緑。滲みはごく抑えて数字の輪郭を残す */
+  .kiri-seg .on{ fill:#19ff4b; filter:drop-shadow(0 0 2px rgba(25,255,75,.45)); }
+  /* 先行ゼロ（例: 000197 の 000）は暗めの緑にして、実際の数字を目立たせる */
+  .kiri-seg svg.lead .on{ fill:#1d8f3e; filter:none; }
   .kiri-seg.loading .on{ opacity:.22; }
   .kiri-lead{ margin:8px 0 0; font-size:14px; font-weight:700; color:#243342; line-height:1.6; }
-  .kiri-num{ display:inline-block; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.08em;
-             font-size:13px; background:#0a1710; color:#19ff4b; border-radius:6px; padding:1px 7px;
-             box-shadow:inset 0 0 6px rgba(0,255,70,.25); }
+  .kiri-num{ display:inline-block; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:.05em;
+             font-size:20px; font-weight:800; line-height:1.3; background:#07140b; color:#19ff4b; border-radius:7px; padding:2px 10px;
+             font-variant-numeric:tabular-nums; box-shadow:inset 0 0 6px rgba(0,255,70,.25); }
   .kiri-sub{ margin:4px 0 0; font-size:12px; color:#3f5162; line-height:1.5; }
   .kiri-note{ margin:3px 0 0; font-size:11px; color:#6b7c8c; line-height:1.5; }
   .kiri-hero.hit .kiri-sub{ color:#1b6b2a; font-weight:700; }
-  /* ヘッダーの常時表示は液晶と同じ色味のチップにそろえる */
-  .kiri-chip{ flex:0 0 auto; display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:700;
-              color:#19ff4b; background:#0a1710; border:1px solid #1d3346; border-radius:8px; padding:5px 8px;
+  /* ヘッダーの常時表示は液晶と同じ色味のチップにそろえる（小さすぎずコントラスト高く） */
+  .kiri-chip{ flex:0 0 auto; display:inline-flex; align-items:center; gap:3px; font-size:13px; font-weight:700;
+              color:#19ff4b; background:#07140b; border:1px solid #2f5b3c; border-radius:8px; padding:5px 9px;
               white-space:nowrap; font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
               box-shadow:inset 0 0 8px rgba(0,255,70,.18); }
-  .kiri-chip b{ font-size:14px; letter-spacing:.06em; }
+  .kiri-chip b{ font-size:17px; letter-spacing:.03em; font-variant-numeric:tabular-nums; }
   .tabs{ display:flex; gap:6px; overflow-x:auto; padding:8px 0 4px; -webkit-overflow-scrolling:touch; }
   .tab{ flex:0 0 auto; border:1px solid var(--line); background:var(--card); color:var(--ink);
         border-radius:999px; padding:8px 12px; font-size:14px; min-height:40px; white-space:nowrap; }
@@ -112,10 +116,19 @@
   .go{ display:block; text-align:center; margin-top:10px; padding:13px; border-radius:12px;
        background:var(--accent); color:#fff; font-size:16px; font-weight:700; text-decoration:none; }
   .go:active{ opacity:.8; }
-  .assign{ display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:10px; }
-  .assign .lab{ font-size:12px; color:var(--muted); font-weight:600; width:100%; }
-  .assign button{ border:1px solid var(--line); background:var(--card); color:var(--ink);
-        border-radius:999px; padding:8px 14px; font-size:14px; min-height:38px; }
+  /* 担当ボタン：どのカードでも同じ位置・同じ大きさで並ぶよう固定グリッドにする
+     上段＝本人・むぎ・きなこ・パッド（4列の均等幅）／下段＝やらない・× できなかった（2列の均等幅）
+     文字は「名前」「可否」の2行に固定し、文字数で幅・高さが変わらないようにする。 */
+  .assign{ display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:6px; margin-top:10px; }
+  .assign .lab{ grid-column:1 / -1; font-size:12px; color:var(--muted); font-weight:600; }
+  .assign button{ width:100%; min-width:0; height:48px; border:1px solid var(--line); background:var(--card); color:var(--ink);
+        border-radius:10px; padding:0 3px; font-size:13px; line-height:1.15; white-space:nowrap; overflow:hidden;
+        display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; }
+  .assign button .nm{ font-size:13px; font-weight:700; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .assign button .cap{ font-size:11px; font-weight:700; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+  .assign button .cap.none{ font-weight:600; opacity:.6; }
+  .assign button.skip, .assign button.fail, .assign button.unfail{ grid-column:span 2; height:44px;
+        flex-direction:row; border-radius:999px; font-size:14px; }
   .assign button.skip{ color:var(--today); border-color:var(--today); }
   .assign button.skip.cur{ background:var(--today); border-color:var(--today); color:#fff; }
   .assign button.fail{ color:#8e1b1b; border-color:#8e1b1b; }
@@ -128,6 +141,11 @@
   .assign button.cur{ outline:3px solid #22201c; outline-offset:1px; font-weight:700; }
   .assign button:active{ opacity:.75; }
   .assign button:disabled{ opacity:.45; }
+  /* できなかった理由（折りたたみを開かなくても見えるよう、×チップの下に赤系で出す） */
+  .reason{ margin-top:8px; font-size:13px; line-height:1.55; color:#8e1b1b; background:#fdecec;
+        border:1px solid #e7b4b4; border-left:4px solid #c62828; border-radius:8px; padding:8px 10px;
+        overflow-wrap:anywhere; }
+  .reason b{ color:#8e1b1b; font-weight:800; }
   .legend .dot{ display:inline-block; width:10px; height:10px; border-radius:50%; margin:0 2px 0 7px; vertical-align:-1px; }
   .toast{ position:fixed; left:12px; right:12px; bottom:14px; z-index:20; display:none;
         background:#22201c; color:#fff; font-size:14px; line-height:1.5; border-radius:12px;
@@ -178,7 +196,9 @@
     <button type="button" data-filter="きなこ">きなこ<span class="cnt">-</span></button>
     <button type="button" data-filter="パッド">パッド<span class="cnt">-</span></button>
   </div>
-  <input class="search" id="q" type="search" placeholder="キャンペーン名・主催で検索" autocomplete="off">
+  <input class="search" id="q" type="search" placeholder="No.・キャンペーン名・主催で検索" autocomplete="off"
+         aria-label="No.・キャンペーン名・主催で検索">
+  <div class="legend">検索は No（例：「272」「No.272」「#272」）でもキャンペーン名・主催でも絞り込めます。未振り分けタブは締切が近い順です。</div>
   <div class="legend">担当ボタンの色はその人の可否です（むぎ・きなこ・パッド欄）：<span class="dot" style="background:#1565c0"></span>1 できる<span class="dot" style="background:#fdd835"></span>2 たぶんできる<span class="dot" style="background:#c62828"></span>3 できない（色なし＝未入力）／<b>いまの担当は太い黒枠</b></div>
   <div class="legend">「やらない」は確認のうえ「やらない」タブへ移ります。そこでもう一度担当を押せば戻せます。／「× できなかった」は応募しようとしてできなかった案件です（担当はそのまま、「×を解除」で戻せます）。</div>
 </header>
@@ -232,6 +252,7 @@ const BUSY = new Set();       // 書き込み中のNo
 const TAB_NAMES = LOGIC.TAB_NAMES;
 const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];
 const CAP_LABEL = LOGIC.CAP_LABEL;
+const CAP_SHORT = LOGIC.CAP_SHORT;
 const FILTER_TABS = ["assigned", "failed"];
 
 // ============ 振り分け判定（logic.js と共通） ============
@@ -312,29 +333,32 @@ async function loadCounter(quiet){
 
 // ===== 7セグ表示（表示専用） =====
 // 桁は SVG で描く。viewBox 100×180 の中に a〜g のセグメントを置き、
-// 点灯（.on）を蛍光緑・消灯（.off）をうっすら暗い緑にして LED らしく見せる。
+// 点灯（.on）を蛍光緑・消灯（.off）を背景に溶けるほど暗い緑にして LED らしく見せる。
+// 数字の読みやすさを優先して、セグメントは太め（T=18）・すき間を3であげ、傾きもごく軽くしてある。
 const SEG_GEO = (function(){
-  const T = 14;            // セグメントの太さ
+  const T = 18;            // セグメントの太さ（太めにして数字をはっきり）
   const B = T * 0.5;       // 端の面取り（45度）
+  const G = 3;             // セグメントどうしのすき間
   const h = T / 2;
-  function hseg(y){        // 横棒（桁の幅いっぱい x=0〜100、y は中心）
-    return "M0," + y + " L" + B + "," + (y - h) + " L" + (100 - B) + "," + (y - h)
-      + " L100," + y + " L" + (100 - B) + "," + (y + h) + " L" + B + "," + (y + h) + " Z";
+  function hseg(y){        // 横棒（y は中心）
+    return "M" + G + "," + y + " L" + (G + B) + "," + (y - h) + " L" + (100 - G - B) + "," + (y - h)
+      + " L" + (100 - G) + "," + y + " L" + (100 - G - B) + "," + (y + h) + " L" + (G + B) + "," + (y + h) + " Z";
   }
   function vseg(x, y0, y1){ // 縦棒（x は中心、y0〜y1）
-    return "M" + x + "," + y0 + " L" + (x + h) + "," + (y0 + B) + " L" + (x + h) + "," + (y1 - B)
-      + " L" + x + "," + y1 + " L" + (x - h) + "," + (y1 - B) + " L" + (x - h) + "," + (y0 + B) + " Z";
+    return "M" + x + "," + (y0 + G) + " L" + (x + h) + "," + (y0 + G + B) + " L" + (x + h) + "," + (y1 - G - B)
+      + " L" + x + "," + (y1 - G) + " L" + (x - h) + "," + (y1 - G - B) + " L" + (x - h) + "," + (y0 + G + B) + " Z";
   }
   return {
-    a: hseg(7), g: hseg(90), d: hseg(173),
-    f: vseg(7, 14, 83), b: vseg(93, 14, 83),
-    e: vseg(7, 97, 166), c: vseg(93, 97, 166),
+    a: hseg(9), g: hseg(90), d: hseg(171),
+    f: vseg(9, 18, 90), b: vseg(91, 18, 90),
+    e: vseg(9, 90, 162), c: vseg(91, 90, 162),
   };
 })();
 
-function digitSvg(ch){
+// dim=true は先行ゼロ（暗い緑で描く）
+function digitSvg(ch, dim){
   const lit = LOGIC.sevenSeg(ch);
-  let out = '<svg viewBox="0 0 100 180" aria-hidden="true">';
+  let out = '<svg viewBox="0 0 100 180"' + (dim ? ' class="lead"' : '') + ' aria-hidden="true">';
   for(const k of "abcdefg"){
     out += '<path class="' + (lit.indexOf(k) >= 0 ? "on" : "off") + '" d="' + SEG_GEO[k] + '"></path>';
   }
@@ -342,7 +366,8 @@ function digitSvg(ch){
 }
 
 function segHtml(text){
-  return String(text).split("").map(digitSvg).join("");
+  const lead = LOGIC.leadZeros(text);
+  return String(text).split("").map((ch, i) => digitSvg(ch, i < lead)).join("");
 }
 
 function renderCounter(){
@@ -371,8 +396,9 @@ function renderCounter(){
   seg.innerHTML = segHtml(text);
   seg.classList.remove("loading");
   seg.setAttribute("aria-label", "累計応募数 " + n + " 件（7セグ表示 " + text + "）");
-  plain.textContent = text;
-  chip.textContent = text;
+  // 7セグは桁を揃えて出すが、数字そのものは先行ゼロなしで見せる
+  plain.textContent = String(n);
+  chip.textContent = String(n);
   hero.classList.toggle("hit", LOGIC.isKiri(n));
 
   if(LOGIC.isKiri(n)) sub.textContent = "🎉 キリ番 " + n + " 達成！ 次は " + LOGIC.nextKiri(n) + " 件";
@@ -426,8 +452,8 @@ function filtered(){
   let list = LOGIC.decorate(ITEMS, now);
   list = list.filter(it => tabOf(it) === TAB);
   if(FILTER_TABS.includes(TAB)) list = LOGIC.filterByOwner(list, OWNER_FILTER);
-  if(q) list = list.filter(it => (String(it.name || "") + " " + String(it.sponsor || "")).includes(q));
-  return LOGIC.sortForList(list);
+  if(q) list = list.filter(it => LOGIC.matchesQuery(it, q));   // No・キャンペーン名・主催
+  return LOGIC.sortForTab(list, TAB);   // 未振り分けは締切が近い順
 }
 
 function emptyState(c){
@@ -461,6 +487,7 @@ function cardHtml(it){
   const busy = BUSY.has(String(it.no));
   const ownerText = String(it.owner || "").trim() || "未振り分け";
   const creator = LOGIC.creatorOf(it);   // 登録者（created_by）。空の旧データは何も出さない
+  const failReason = String(it.failed_reason || "").trim();   // できなかった理由（あれば目立つ位置に出す）
   const pairs = LOGIC.detailPairs(it);   // カードに出ていない項目（判定・代行・可否・根拠・登録・更新）
   const more = pairs.length
     ? '<details class="more"><summary>詳細（判定・代行・可否・根拠・履歴）</summary><dl>'
@@ -468,11 +495,16 @@ function cardHtml(it){
       + "</dl></details>"
     : "";
   const skipTab = TAB === "skip";
+  // 担当ボタンは2行固定（名前／可否）。文字数で幅も高さも変わらないよう、可否は短い言葉にする。
   const buttons = OWNER_CHOICES.map(o => {
     const cv = capVal(it, o);
     const cls = [(CAP_LABEL[cv] ? "capv" + cv : ""), (String(it.owner || "").trim() === o ? "cur" : "")].join(" ").trim();
-    const label = o + (CAP_LABEL[cv] ? "（" + CAP_LABEL[cv] + "）" : "");
-    return '<button type="button" class="' + cls + '" data-no="' + esc(it.no) + '" data-owner="' + o + '"' + (busy ? " disabled" : "") + '>' + label + "</button>";
+    const cap = CAP_SHORT[cv] || "—";
+    const aria = "担当を「" + o + "」にする" + (CAP_LABEL[cv] ? "（" + CAP_LABEL[cv] + "）" : "");
+    return '<button type="button" class="' + cls + '" data-no="' + esc(it.no) + '" data-owner="' + o + '"'
+      + ' aria-label="' + esc(aria) + '"' + (busy ? " disabled" : "") + ">"
+      + '<span class="nm">' + o + '</span>'
+      + '<span class="cap' + (CAP_LABEL[cv] ? "" : " none") + '">' + esc(cap) + "</span></button>";
   }).join("");
   const skipBtn = '<button type="button" class="skip' + (isSkip(it) ? " cur" : "") + '" data-no="' + esc(it.no) + '" data-owner="やらない"' + (busy ? " disabled" : "") + '>やらない</button>';
   // 「× できなかった」／×タブ内では「×を解除」（担当はそのまま）
@@ -493,6 +525,8 @@ function cardHtml(it){
     + (isFailed(it) ? '<span class="chip fail">× できなかった</span>' : "")
     + '<span class="chip owner">担当：' + esc(ownerText) + "</span>"
     + '<span class="chip">' + esc(it.category) + "</span></div>"
+    // できなかった理由は、折りたたみを開かなくても見えるよう×チップのすぐ下に赤系の枠で出す
+    + (failReason ? '<div class="reason"><b>できなかった理由：</b>' + esc(failReason) + "</div>" : "")
     + (it.user_must && it.user_must !== "なし" && !String(it.user_must).startsWith("なし（")
         ? '<div class="detail"><b>本人がやること：</b>' + esc(it.user_must) + "</div>" : "")
     + (url ? '<a class="go" href="' + esc(url) + '" target="_blank" rel="noopener">公式ページを開く</a>'
@@ -581,29 +615,40 @@ function whyText(e){
 }
 
 // ×（できなかった）の設定・解除。担当（owner）は変えない。
+// ×にするときは理由を聞いて failed_reason に残す（空欄のままでもOK／キャンセルなら何もしない）。
 async function setFailed(no, next){
   const key = String(no);
   const it = ITEMS.find(x => String(x.no) === key);
   if(!it || BUSY.has(key)) return;
+  let reason = "";
   if(next === "×" && !isFailed(it)){
     const ok = window.confirm("No." + key + "「" + (it.name || "") + "」を「×（できなかった）」にします。\n「×」タブに移ります（あとから解除できます。担当はそのまま）。");
     if(!ok) return;
+    const input = window.prompt("できなかった理由を書いてください（空欄のままでもOKです）。", String(it.failed_reason || ""));
+    if(input === null) return;            // プロンプトをキャンセルしたら何も変えない
+    reason = String(input).trim().slice(0, 500);
   }
-  const before = { failed: it.failed };
+  const before = { failed: it.failed, failed_reason: it.failed_reason };
   BUSY.add(key);
   it.failed = next;           // 先に画面へ反映
+  it.failed_reason = next === "×" ? reason : "";
   render();
   try{
-    const out = await req("PATCH", "/" + encodeURIComponent(key), { failed: next, by: "サイト" }, WRITE_TIMEOUT_MS);
+    const patch = next === "×"
+      ? { failed: "×", failed_reason: reason, by: "サイト" }
+      : { failed: "", failed_reason: "", by: "サイト" };
+    const out = await req("PATCH", "/" + encodeURIComponent(key), patch, WRITE_TIMEOUT_MS);
     if(out.item){
       Object.assign(it, out.item);
       LAST_UPDATED = new Date().toISOString();
     }
     BUSY.delete(key);
     render();
-    toast(next === "×" ? "No." + key + " を「×（できなかった）」にしました" : "No." + key + " の「×」を解除しました");
+    if(next === "×") toast("No." + key + " を「×（できなかった）」にしました" + (reason ? "（理由を記録しました）" : ""));
+    else toast("No." + key + " の「×」を解除しました");
   }catch(e){
     it.failed = before.failed;
+    it.failed_reason = before.failed_reason;
     BUSY.delete(key);
     render();
     toast("更新できませんでした：" + whyText(e), true);

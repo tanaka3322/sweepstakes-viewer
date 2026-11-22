@@ -6,11 +6,31 @@
 const store = require('../../lib/store');
 const { send, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
 
+// 検索（?q=）。キャンペーン名・主催の部分一致に加えて、No でも当たるようにする。
+// 「272」「#272」「No.272」「no272」「ＮＯ．２７２」のどれでも No にマッチ。
+// 全角の英数字・記号は半角に直してから見る。
+// ※ public/logic.js の matchesQuery と同じ規則（画面とAPIで揃える）。
+function toHalfDigits(s) {
+  return String(s == null ? '' : s)
+    .replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/\u3000/g, ' ');
+}
+
 function matchesQuery(item, q) {
-  if (!q) return true;
-  const needle = q.toLowerCase();
-  return String(item.name || '').toLowerCase().includes(needle)
-    || String(item.sponsor || '').toLowerCase().includes(needle);
+  const needle = toHalfDigits(q).trim().toLowerCase();
+  if (!needle) return true;
+  if (String(item.name || '').toLowerCase().includes(needle)) return true;
+  if (String(item.sponsor || '').toLowerCase().includes(needle)) return true;
+  const no = toHalfDigits(item.no == null ? '' : item.no).trim();
+  if (!no) return false;
+  // 「272」「#272」「No.272」だけを No 検索として扱う（名前に数字が混ざる語で No が大量に当たらないように）
+  const m = needle.match(/^(?:no[.\s:：]*|#)?(\d+)$/);
+  if (!m) return false;
+  const digits = m[1];
+  if (no === digits) return true;
+  // 先頭ゼロの違い（0272 と 272）を吸収
+  if (String(parseInt(no, 10)) === String(parseInt(digits, 10))) return true;
+  return no.includes(digits);   // 数字だけの入力は No の部分一致も拾う
 }
 
 module.exports = async (req, res) => {
