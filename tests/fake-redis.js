@@ -44,6 +44,14 @@ function createFakeRedis() {
           for (const [f, v] of hash(args[0])) out.push(f, v);
           return { result: out };
         }
+        case "HLEN":
+          return { result: hash(args[0]).size };
+        case "HSETNX": {
+          const h = hash(args[0]);
+          if (h.has(args[1])) return { result: 0 };
+          h.set(args[1], args[2]);
+          return { result: 1 };
+        }
         case "HSET": {
           const h = hash(args[0]);
           let n = 0;

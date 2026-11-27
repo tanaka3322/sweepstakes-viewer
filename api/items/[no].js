@@ -25,12 +25,10 @@ module.exports = async (req, res) => {
     const no = noFrom(req, query);
 
     if (method === 'GET') {
-      // 1件取得でも締切切れは消す（消えたものは 404 no_not_found）
-      const key = store.normalizeNo(no);
-      const purge = await store.purgeExpired();
-      const item = purge.remaining.find((it) => String(it.no) === key);
-      if (!item) return send(res, 404, { ok: false, error: 'no_not_found' });
-      return send(res, 200, { ok: true, item });
+      // 1件だけ読む（全件 HGETALL はしない）。締切切れなら、その1件だけ消して 404 no_not_found。
+      const out = await store.getItemForRead(no);
+      if (!out.item) return send(res, 404, { ok: false, error: 'no_not_found' });
+      return send(res, 200, { ok: true, item: out.item });
     }
 
     if (method === 'PATCH') {

@@ -4,7 +4,10 @@
 // POST /api/items      … 1件追加（No省略時は自動採番。追加前に締切切れを片付ける）／{items:[…],mode:"replace"|"merge"} でまとめて投入
 
 const store = require('../../lib/store');
-const { send, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
+const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
+
+// 画面・外部連携の動作確認用の版（package.json の version と揃える）
+const APP_VERSION = '1.2.0';
 
 // 検索（?q=）。キャンペーン名・主催の部分一致に加えて、No でも当たるようにする。
 // 「272」「#272」「No.272」「no272」「ＮＯ．２７２」のどれでも No にマッチ。
@@ -40,15 +43,18 @@ module.exports = async (req, res) => {
 
   try {
     if (method === 'GET' && query.health) {
+      // 全件（約3MB）は取らず、HLEN（件数）と sweep:meta（版）だけで疎通を見る
       const configured = store.isConfigured();
       let reachable = false;
       let itemCount = null;
+      let version = null;
       let error = null;
       if (configured) {
         try {
-          const items = await store.listItems();
+          const info = await store.healthInfo();
           reachable = true;
-          itemCount = items.length;
+          itemCount = info.itemCount;
+          version = info.version;
         } catch (e) {
           error = String((e && e.message) || e);
         }
@@ -56,9 +62,11 @@ module.exports = async (req, res) => {
       return send(res, configured && reachable ? 200 : 503, {
         ok: configured && reachable,
         backend: 'upstash-redis',
+        app: APP_VERSION,
         configured,
         reachable,
         itemCount,
+        version,
         error,
       });
     }
@@ -69,6 +77,7 @@ module.exports = async (req, res) => {
 
     if (method === 'GET') {
       // 読み取りのたびに締切切れを Redis から完全削除する（期限切れ0件なら書き込みなし）
+      // 全件の読み込みはキャッシュが古いときだけ。purge が今回読んだ meta をそのまま使う。
       const purge = await store.purgeExpired();
       let items = purge.remaining;
       const includeHidden = String(query.include_hidden || '') === '1';
@@ -79,7 +88,19 @@ module.exports = async (req, res) => {
       // failed=1 … 応募しようとしてできなかった「×」だけを返す（×は非表示にしない）
       const onlyFailed = String(query.failed || '') === '1';
       if (onlyFailed) items = items.filter((it) => String(it.failed || '') === '×');
-      const meta = await store.getMeta();
+      const meta = purge.meta || {};
+      // ETag：全件の中身（版）と検索条件が同じなら、本文を送らず 304 を返せる。
+      // この取得で消した締切切れ（purged）も含めるので、同じ版でも中身が違えば別の値になる。
+      const stamp = purge.stamp || store.metaStampOf(meta);
+      const cond = [
+        'q=' + String(query.q || ''),
+        'hidden=' + (includeHidden ? '1' : '0'),
+        'failed=' + (onlyFailed ? '1' : '0'),
+      ].join('&');
+      const etag = etagOf(stamp + '|' + cond + '|' + purge.purged.map((p) => String(p.no)).sort().join(','));
+      if (ifNoneMatchHit(req, etag)) return sendNotModified(res, etag);
+      res.setHeader('ETag', etag);
+      res.setHeader('X-Sweep-ETag', etag);
       return send(res, 200, {
         ok: true,
         source: 'db',

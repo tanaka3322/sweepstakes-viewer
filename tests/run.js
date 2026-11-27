@@ -100,8 +100,8 @@ async function test(name, fn) {
 }
 
 function makeClient(base) {
-  async function call(method, urlPath, body) {
-    const opt = { method, headers: { "x-chat-passcode": PASS } };
+  async function call(method, urlPath, body, extraHeaders) {
+    const opt = { method, headers: Object.assign({ "x-chat-passcode": PASS }, extraHeaders || {}) };
     if (body !== undefined) {
       opt.headers["Content-Type"] = "application/json";
       opt.body = JSON.stringify(body);
@@ -110,11 +110,12 @@ function makeClient(base) {
     const text = await res.text();
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
-    return { status: res.status, json };
+    return { status: res.status, json, headers: res.headers };
   }
   return {
     get: (p) => call("GET", p),
     call: (m, p, b) => call(m, p, b),
+    getWith: (p, headers) => call("GET", p, undefined, headers),
     getNoPass: async (p) => {
       const res = await fetch(base + p);
       const text = await res.text();
@@ -409,41 +410,49 @@ async function main() {
     });
 
     // --- パッド ---
-    const owner8 = (await client.get("/api/items/8")).json.item.owner;
+    // 締切を過ぎた seed は読むと消えるので、担当・可否の検証には「期限内の案件」を使う
+    // （seed の締切が過ぎた日にテストが壊れないように、No は期限内の一覧から選ぶ）。
+    const aliveNos = initial.json.items.map((it) => it.no);
+    const pickNo = (want, index) => (aliveNos.includes(want) ? want : aliveNos[index]);
+    const padNo = pickNo("8", 0);
+    const bulkNoA = pickNo("9", 1);
+    const bulkNoB = pickNo("10", 2);
+    const bulkNoBad = pickNo("11", 3);
+    const owner8 = (await client.get("/api/items/" + padNo)).json.item.owner;
     await test("PATCH で owner='パッド'・pad='1' を設定でき、読み戻せる", async () => {
-      const out = await client.patch("8", { owner: "パッド", pad: "1", by: "test" });
+      const out = await client.patch(padNo, { owner: "パッド", pad: "1", by: "test" });
       assert.strictEqual(out.status, 200);
       assert.strictEqual(out.json.item.owner, "パッド");
       assert.strictEqual(out.json.item.pad, "1");
-      const got = await client.get("/api/items/8");
+      const got = await client.get("/api/items/" + padNo);
       assert.strictEqual(got.json.item.owner, "パッド");
       assert.strictEqual(got.json.item.pad, "1");
-      assert.strictEqual(got.json.item.name, initial.json.items.find((it) => it.no === "8").name);
+      assert.strictEqual(got.json.item.name, initial.json.items.find((it) => it.no === padNo).name);
     });
 
     await test("pad は 2・3・空欄も受け付ける", async () => {
-      const two = await client.patch("8", { pad: "2" });
+      const two = await client.patch(padNo, { pad: "2" });
       assert.strictEqual(two.json.item.pad, "2");
-      const three = await client.patch("8", { pad: "3" });
+      const three = await client.patch(padNo, { pad: "3" });
       assert.strictEqual(three.json.item.pad, "3");
-      const clear = await client.patch("8", { pad: "" });
+      const clear = await client.patch(padNo, { pad: "" });
       assert.strictEqual(clear.json.item.pad, "");
-      await client.patch("8", { pad: "1" });
+      await client.patch(padNo, { pad: "1" });
     });
 
     await test("pad の不正値は 400 bad_value（0・4・○・できる）", async () => {
       for (const bad of ["0", "4", "○", "できる"]) {
-        const out = await client.patch("8", { pad: bad });
+        const out = await client.patch(padNo, { pad: bad });
         assert.strictEqual(out.status, 400, "pad " + JSON.stringify(bad) + " が通ってしまった");
         assert.strictEqual(out.json.error, "bad_value");
       }
-      const still = await client.get("/api/items/8");
+      const still = await client.get("/api/items/" + padNo);
       assert.strictEqual(still.json.item.pad, "1");
       assert.strictEqual(still.json.item.owner, "パッド");
     });
 
     await test("許可外の担当（ぱっど）は 400 bad_owner", async () => {
-      const out = await client.patch("8", { owner: "ぱっど" });
+      const out = await client.patch(padNo, { owner: "ぱっど" });
       assert.strictEqual(out.status, 400);
       assert.strictEqual(out.json.error, "bad_owner");
       assert.ok(out.json.message.includes("パッド"), "エラー文言にパッドが無い");
@@ -452,16 +461,16 @@ async function main() {
     await test("bulk で owner=パッド・pad をまとめて更新できる", async () => {
       const out = await client.post("/api/items/bulk", {
         updates: [
-          { no: "9", owner: "パッド", pad: "2" },
-          { no: "10", pad: "3" },
-          { no: "11", pad: "9" },
+          { no: bulkNoA, owner: "パッド", pad: "2" },
+          { no: bulkNoB, pad: "3" },
+          { no: bulkNoBad, pad: "9" },
         ],
         by: "bulk-test",
       });
       assert.strictEqual(out.status, 200);
       assert.strictEqual(out.json.updated, 2);
-      assert.deepStrictEqual(out.json.failed.map((f) => f.no + ":" + f.error), ["11:bad_value"]);
-      const nine = out.json.items.find((it) => it.no === "9");
+      assert.deepStrictEqual(out.json.failed.map((f) => f.no + ":" + f.error), [bulkNoBad + ":bad_value"]);
+      const nine = out.json.items.find((it) => it.no === bulkNoA);
       assert.strictEqual(nine.owner, "パッド");
       assert.strictEqual(nine.pad, "2");
     });
@@ -742,6 +751,110 @@ async function main() {
       const dupFuture = await client.post("/api/items", { item: future });
       assert.strictEqual(dupFuture.status, 409);
       assert.strictEqual(dupFuture.json.error, "duplicate");
+    });
+
+    // ================= 軽量化（メモリキャッシュ・1件取得・health・ETag） =================
+    // Upstash の帯域を減らすための仕組み。
+    // 「全件（HGETALL sweep:items）を読んでいないこと」を擬似Redisのコマンド記録で確かめる。
+    const noOfHgetAll = () => redis.log.filter((c) => c[0] === "HGETALL" && c[1] === "sweep:items");
+
+    const warm = await client.get("/api/items?include_hidden=1");
+    redis.resetLog();
+    const cachedAgain = await client.get("/api/items?include_hidden=1");
+    await test("軽量化: 2回目の GET /api/items は全件（HGETALL）を読まず、同じ内容を返す", () => {
+      assert.strictEqual(cachedAgain.status, 200);
+      assert.strictEqual(cachedAgain.json.count, warm.json.count);
+      assert.deepStrictEqual(cachedAgain.json.items.map((it) => it.no), warm.json.items.map((it) => it.no));
+      assert.deepStrictEqual(noOfHgetAll(), [], "HGETALL を読んでいる（キャッシュが効いていない）: " + JSON.stringify(redis.log));
+      assert.ok(redis.log.some((c) => c[0] === "GET" && c[1] === "sweep:meta"), "sweep:meta を見ていない");
+    });
+
+    await test("軽量化: GET /api/items/<no> は1件（HGET）だけ読み、全件は読まない", async () => {
+      const no = warm.json.items[0].no;
+      redis.resetLog();
+      const out = await client.get("/api/items/" + encodeURIComponent(no));
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.json.item.no, no);
+      assert.ok(redis.log.some((c) => c[0] === "HGET" && c[1] === "sweep:items" && c[2] === no), "HGET で読んでいない: " + JSON.stringify(redis.log));
+      assert.deepStrictEqual(noOfHgetAll(), [], "全件を読んでいる");
+    });
+
+    await test("軽量化: 書き込みのあと、次の GET は全件を読まずに新しい内容を返す", async () => {
+      const target = warm.json.items[0];
+      const set = await client.patch(target.no, { status: "応募済（キャッシュ確認）", by: "test" });
+      assert.strictEqual(set.status, 200);
+      redis.resetLog();
+      const out = await client.get("/api/items?include_hidden=1");
+      assert.strictEqual(out.status, 200);
+      const hit = out.json.items.find((it) => it.no === target.no);
+      assert.ok(hit, "更新した案件が一覧に無い");
+      assert.strictEqual(hit.status, "応募済（キャッシュ確認）");
+      assert.deepStrictEqual(noOfHgetAll(), [], "書き込み後に全件を読んでいる: " + JSON.stringify(redis.log));
+      await client.patch(target.no, { status: target.status || "未応募", by: "test" });
+    });
+
+    await test("軽量化: 追加（POST）のあともキャッシュに反映され、全件を読み直さない", async () => {
+      const made = await client.post("/api/items", {
+        item: { name: "軽量化テスト（追加）", sponsor: "テスト", deadline: "2026/12/31 23:59" },
+        by: "test",
+      });
+      assert.strictEqual(made.status, 201);
+      redis.resetLog();
+      const out = await client.get("/api/items?include_hidden=1");
+      assert.ok(out.json.items.some((it) => it.no === made.json.item.no), "追加した案件が一覧に無い");
+      assert.deepStrictEqual(noOfHgetAll(), [], "追加後に全件を読んでいる: " + JSON.stringify(redis.log));
+      await client.del(made.json.item.no);
+    });
+
+    await test("軽量化: ?health=1 は件数（HLEN）だけで答え、全件を読まない", async () => {
+      const before = await client.get("/api/items?include_hidden=1");
+      redis.resetLog();
+      const out = await client.get("/api/items?health=1");
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.json.ok, true);
+      assert.strictEqual(out.json.itemCount, before.json.count, "health の件数と一覧の件数が違う");
+      assert.ok(out.json.version, "version（版）が入っていない");
+      assert.ok(out.json.app, "app（版）が入っていない");
+      assert.deepStrictEqual(noOfHgetAll(), [], "health が全件を読んでいる: " + JSON.stringify(redis.log));
+      assert.ok(redis.log.some((c) => c[0] === "HLEN" && c[1] === "sweep:items"), "HLEN を使っていない");
+    });
+
+    await test("軽量化: ETag が返り、同じ条件の再取得は 304（本文なし・全件を読まない）", async () => {
+      redis.resetLog();
+      const first = await client.get("/api/items?include_hidden=1");
+      const tag = first.headers.get("x-sweep-etag");
+      assert.ok(tag, "ETag が返っていない");
+      redis.resetLog();
+      const again = await client.getWith("/api/items?include_hidden=1", { "if-none-match": tag });
+      assert.strictEqual(again.status, 304, "同じ内容なのに 304 でない");
+      assert.strictEqual(again.json, null, "304 なのに本文がある");
+      assert.deepStrictEqual(noOfHgetAll(), [], "304 を返すために全件を読んでいる");
+      // 条件が違えば別の内容なので 200
+      const other = await client.getWith("/api/items?include_hidden=1&q=" + encodeURIComponent("ピルクル"), { "if-none-match": tag });
+      assert.strictEqual(other.status, 200);
+      // 書き込みがあれば内容が変わるので 200 に戻る
+      await client.patch(first.json.items[0].no, { status: "未応募", by: "test" });
+      const afterWrite = await client.getWith("/api/items?include_hidden=1", { "if-none-match": tag });
+      assert.strictEqual(afterWrite.status, 200, "書き込み後も 304 になっている");
+    });
+
+    await test("軽量化: キャッシュと本物のDBがずれていたら読み直す（ほかの書き込みを見逃さない）", async () => {
+      await client.get("/api/items?include_hidden=1");           // キャッシュを作る
+      // ほかのインスタンス（むぎ・きなこ）が直接書いた状況を、擬似Redisへ直接触って作る
+      const no = warm.json.items[1].no;
+      const current = await client.get("/api/items/" + encodeURIComponent(no));
+      const changed = Object.assign({}, current.json.item, { status: "外部から変更" });
+      await fetch("http://127.0.0.1:" + redisPort + "/pipeline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          ["HSET", "sweep:items", no, JSON.stringify(changed)],
+          ["SET", "sweep:meta", JSON.stringify({ updated_at: new Date().toISOString(), rev: 999999 })],
+        ]),
+      });
+      const out = await client.get("/api/items?include_hidden=1");
+      const hit = out.json.items.find((it) => it.no === no);
+      assert.strictEqual(hit.status, "外部から変更", "ほかの書き込みが反映されていない（キャッシュが古いまま）");
     });
   } finally {
     child.kill();

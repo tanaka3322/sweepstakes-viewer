@@ -26,9 +26,29 @@ Upstash Redis
 
 - 1件＝1フィールドで持つので、むぎときなこが別々の案件を同時に更新しても消し合わない。
 - **締切を過ぎた案件は、読み取りのたびに Redis から完全削除する**（2026-11-22〜・応募済みも含む・下の「締切切れの自動完全削除」）。
-- 画面は毎回APIから取り直す（キャッシュ無効）。「最新を読み込む」ボタンでも再取得できる。
+- **全件（約3MB）は毎回読まない**（2026-11-28〜・下の「帯域の節約」）。サーバーのインスタンスが最後に読んだ内容を覚えておき、
+  `sweep:meta` の `updated_at`（＋`rev`）が変わっていなければメモリ上の内容をそのまま返す。
+- 画面は毎回APIから取り直す（ブラウザ側のキャッシュは無効）。「最新を読み込む」ボタンでも再取得できる。
 - スプレッドシートはもう更新しない。移行時点の内容を `data/seed.json`（72件）に控えてある。
   シートは読み取り専用の控えとして残している。
+
+### 帯域の節約（2026-11-28）
+
+Upstash 無料枠（10GB/月）が 9GB に達したため、読み取りを軽くした。
+
+| 用途 | 以前 | いま |
+|---|---|---|
+| `GET /api/items`（2回目以降） | 毎回 全件 HGETALL（約3MB） | `sweep:meta` の GET（数百バイト）。版が変わったときだけ全件 |
+| `GET /api/items/:no` | 全件 HGETALL（約3MB） | `HGET` 1件（約1KB） |
+| `GET /api/items?health=1` | 全件 HGETALL（約3MB） | `HLEN`（件数）＋`sweep:meta` の1往復だけ |
+| `GET /api/items` の取り直し | 毎回本文（約3MB） | `If-None-Match` を付ければ、変わっていないときは 304（本文なし） |
+| 追加・更新のたび | 全件 HGETALL＋書き込み | 書き込み＋`sweep:meta` の読み書きだけ（全件は読まない） |
+
+- 書き込み（追加・更新・削除・投入・締切切れ削除）はすべて `sweep:meta` の `updated_at` と `rev`（通し番号）を更新する。
+  ほかのインスタンスのキャッシュも、次の読み取りでこれを見て自動で作り直される。
+- 外部の連携先（きなこ・パッドなど）に仕様変更は要らない。従来どおりの呼び出しのままで軽くなる。
+- `If-None-Match` を使う側（例：定期チェック）は、`ETag`（同じ値が `X-Sweep-ETag` にも入る）を次の取得で送る。
+  変わっていなければ `304`（本文なし）。
 
 ## API仕様（確定版）
 
@@ -73,13 +93,13 @@ Upstash Redis
 
 | メソッド | URL | 用途 |
 |---|---|---|
-| GET | `/api/items` | 全件取得。`?q=` キャンペーン名・主催の部分一致＋No（`272`・`No.272`・`#272`・`no272`）、`?include_hidden=1` で「やらない」「応募しない」も含む（既定は除外）、`?failed=1` で `failed==="×"` のものだけ。**×は通常の取得でも返る**（非表示にしない）。この読み取りのときに締切切れを削除し、消した分を `purged:{count,items}` で返す |
-| GET | `/api/items/:no` | 1件取得 → `{ok:true,item}` |
+| GET | `/api/items` | 全件取得。`?q=` キャンペーン名・主催の部分一致＋No（`272`・`No.272`・`#272`・`no272`）、`?include_hidden=1` で「やらない」「応募しない」も含む（既定は除外）、`?failed=1` で `failed==="×"` のものだけ。**×は通常の取得でも返る**（非表示にしない）。この読み取りのときに締切切れを削除し、消した分を `purged:{count,items}` で返す。`If-None-Match` に対応（変わっていなければ 304・本文なし） |
+| GET | `/api/items/:no` | 1件取得 → `{ok:true,item}`（HGET 1件だけ。締切切れはその1件だけ消して 404） |
 | POST | `/api/items` | 新規追加。`no` 省略時は自動採番。`name+url+deadline` が同じなら `{ok:false,error:"duplicate",no:"既存No"}`（HTTP 409）。成功は 201 で `{ok:true,item}` |
 | PATCH | `/api/items/:no` | 部分更新。送った項目だけ変更し、更新後の1件全体を `{ok:true,item}` で返す |
 | POST | `/api/items/bulk` | 一括更新 `{updates:[{no,…},…]}` → `{ok:true,requested,updated,failed:[{no,error}],items:[…]}`。1件の失敗で他は巻き戻さない |
 | DELETE | `/api/items/:no` | 削除（誤登録の取り消し用）→ `{ok:true,deleted}` |
-| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,configured,reachable,itemCount}`） |
+| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,app,configured,reachable,itemCount,version}`。件数は `HLEN`、`version` は `sweep:meta` の版で、変わったかどうかの判定に使える） |
 | POST | `/api/items`（`{items:[…],mode:"replace"\|"merge"}`） | まとめて投入（移行・復旧用。人が使う想定） |
 | GET | `/api/counter` | 応募キリ番カウンター（応募した数）を取得 |
 | POST / PATCH | `/api/counter` | カウンターの加算・数値合わせ（下の「応募キリ番カウンター」参照） |
