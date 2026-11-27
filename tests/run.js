@@ -207,6 +207,53 @@ async function main() {
       assert.strictEqual(no1.owner, "むぎ");
     });
 
+  // --- まとめ投入（移行・復旧）で登録者・日時のメタ情報を落とさない ---
+  const keep = initial.json.items.find((it) => it.no === "1");
+  const keepNo = String(keep.no);
+
+  await test("まとめ投入（merge）は created_by / created_at / updated_by / updated_at をそのまま残す", async () => {
+    const restore = Object.assign({}, keep, {
+      created_at: "2026-11-11T01:23:45.678Z",
+      created_by: "九",
+      updated_at: "2026-11-21T02:34:56.789Z",
+      updated_by: "パッド",
+    });
+    const out = await client.post("/api/items", { items: [restore], mode: "merge", by: "とりこみ" });
+    assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+    const got = await client.get("/api/items/" + encodeURIComponent(keepNo));
+    assert.strictEqual(got.status, 200);
+    assert.strictEqual(got.json.item.created_by, "九");
+    assert.strictEqual(got.json.item.created_at, "2026-11-11T01:23:45.678Z");
+    assert.strictEqual(got.json.item.updated_by, "パッド");
+    assert.strictEqual(got.json.item.updated_at, "2026-11-21T02:34:56.789Z");
+    // 中身（担当・応募状況など）は変わらない
+    assert.strictEqual(got.json.item.owner, keep.owner);
+    assert.strictEqual(got.json.item.status, keep.status);
+    assert.strictEqual(got.json.item.name, keep.name);
+  });
+
+  await test("まとめ投入: メタ情報が未指定なら now / actor で補い、空を明示したら埋めない", async () => {
+    // 未指定 → 今の時刻・操作した人で補う（新規に投入するときの従来動作）
+    const plain = Object.assign({}, keep, { no: keepNo });
+    for (const f of ["created_at", "created_by", "updated_at", "updated_by"]) delete plain[f];
+    const a = await client.post("/api/items", { items: [plain], mode: "merge", by: "とりこみ" });
+    assert.strictEqual(a.status, 200, JSON.stringify(a.json));
+    const gotA = (await client.get("/api/items/" + encodeURIComponent(keepNo))).json.item;
+    assert.strictEqual(gotA.created_by, "とりこみ");
+    assert.strictEqual(gotA.updated_by, "とりこみ");
+    assert.ok(gotA.created_at && gotA.updated_at, "日時が補われていない");
+
+    // 空を明示 → 旧データの「登録者なし」を勝手に埋めない
+    const blank = Object.assign({}, keep, { no: keepNo, created_at: null, created_by: "", updated_by: "パッド" });
+    const b = await client.post("/api/items", { items: [blank], mode: "merge", by: "とりこみ" });
+    assert.strictEqual(b.status, 200, JSON.stringify(b.json));
+    const gotB = (await client.get("/api/items/" + encodeURIComponent(keepNo))).json.item;
+    assert.strictEqual(gotB.created_by, undefined, "空を明示したのに登録者が入った");
+    assert.strictEqual(gotB.updated_by, "パッド");
+    assert.strictEqual(gotB.owner, keep.owner);
+  });
+
+
     await test("合言葉なしの書き込みは401 bad_passcode", async () => {
       const out = await client.getNoPass("/api/items");
       assert.strictEqual(out.status, 401);
