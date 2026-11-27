@@ -33,8 +33,12 @@ const server = http.createServer((req, res) => {
   const hit = route(url.pathname);
   if (hit) {
     let raw = "";
-    req.on("data", (c) => { raw += c; });
+    const chunks = [];
+    req.on("data", (c) => { chunks.push(c); });
     req.on("end", () => {
+      // 大きい本文（全件投入など）でマルチバイト文字が境目で壊れないように、
+      // いったんバイト列で集めてから文字列にする。
+      raw = chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
       const query = Object.assign(Object.fromEntries(url.searchParams.entries()), hit.params);
       let body = {};
       if (raw) { try { body = JSON.parse(raw); } catch (e) { body = raw; } }
