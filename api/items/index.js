@@ -8,6 +8,8 @@ const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, author
 
 // 画面・外部連携の動作確認用の版（package.json の version と揃える）
 const APP_VERSION = '1.2.0';
+// 本番でどのコミットが動いているか（Vercel が入れる環境変数。ローカルでは null）
+const APP_COMMIT = String(process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || null;
 
 // 検索（?q=）。キャンペーン名・主催の部分一致に加えて、No でも当たるようにする。
 // 「272」「#272」「No.272」「no272」「ＮＯ．２７２」のどれでも No にマッチ。
@@ -63,6 +65,7 @@ module.exports = async (req, res) => {
         ok: configured && reachable,
         backend: 'upstash-redis',
         app: APP_VERSION,
+        commit: APP_COMMIT,
         configured,
         reachable,
         itemCount,

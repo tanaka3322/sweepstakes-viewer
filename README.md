@@ -99,7 +99,7 @@ Upstash 無料枠（10GB/月）が 9GB に達したため、読み取りを軽�
 | PATCH | `/api/items/:no` | 部分更新。送った項目だけ変更し、更新後の1件全体を `{ok:true,item}` で返す |
 | POST | `/api/items/bulk` | 一括更新 `{updates:[{no,…},…]}` → `{ok:true,requested,updated,failed:[{no,error}],items:[…]}`。1件の失敗で他は巻き戻さない |
 | DELETE | `/api/items/:no` | 削除（誤登録の取り消し用）→ `{ok:true,deleted}` |
-| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,app,configured,reachable,itemCount,version}`。件数は `HLEN`、`version` は `sweep:meta` の版で、変わったかどうかの判定に使える） |
+| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,app,commit,configured,reachable,itemCount,version}`。件数は `HLEN`、`version` は `sweep:meta` の版で、変わったかどうかの判定に使える） |
 | POST | `/api/items`（`{items:[…],mode:"replace"\|"merge"}`） | まとめて投入（移行・復旧用。人が使う想定） |
 | GET | `/api/counter` | 応募キリ番カウンター（応募した数）を取得 |
 | POST / PATCH | `/api/counter` | カウンターの加算・数値合わせ（下の「応募キリ番カウンター」参照） |
