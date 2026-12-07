@@ -1209,6 +1209,49 @@ async function main() {
     assert.ok(html.includes(".assign button.cur{ outline:3px solid #22201c;"), "太い黒枠が変わっている");
   });
 
+  await test("画面: カードは「1枚＝1ページ」の固定高さで、担当ボタンは常にカード最下部", () => {
+    // カード自体を縦flexにして、高さを画面（100dvh）からヘッダー等を引いた値に固定する
+    assert.ok(html.includes("display:flex; flex-direction:column; overflow:hidden;"), "カードが縦flexの固定高さになっていない");
+    assert.ok(html.includes("height:min(calc(100dvh - var(--card-chrome, 300px) - env(safe-area-inset-bottom, 0px)), 680px);"),
+      "カードの高さが 100dvh −ヘッダー分（上限680px）になっていない");
+    // 上側の情報エリアだけがスクロールし、下側の操作エリアは margin-top:auto で固定
+    assert.ok(html.includes(".cbody{ flex:1 1 auto; min-height:0; overflow-y:auto;"),
+      "情報エリアが flex:1・min-height:0・overflow-y:auto になっていない");
+    assert.ok(html.includes("margin-top:auto; padding-top:8px; border-top:1px solid var(--line);"),
+      "操作エリアがカード最下部に固定されていない");
+    // 1枚目が消えてもブラウザが勝手にスクロールを調整しない（ボタンの座標をずらさない）
+    assert.ok(html.includes("html, body{ overflow-anchor:none; }"), "スクロールのアンカー調整が切られていない");
+    // ヘッダー等の高さを実測して --card-chrome に入れ、画面の回転・伸縮で測り直す
+    assert.ok(html.includes("function syncCardHeight(){"), "カード高さの実測関数が無い");
+    assert.ok(html.includes('document.documentElement.style.setProperty("--card-chrome"'), "--card-chrome を設定していない");
+    assert.ok(html.includes('window.addEventListener("resize", syncCardHeight);'), "画面の大きさが変わったときに測り直さない");
+    assert.ok(html.includes("syncCardHeight();   // カード・件数行の高さが変わったら"), "描画のたびに測り直していない");
+  });
+
+  await test("画面（実描画）：カードは情報エリアと操作エリアに分かれ、文章が長くてもボタンは同じ場所", () => {
+    const card = loadCardHtml(html);
+    const long = card({ no: "30", name: "長いタイトル".repeat(6), sponsor: "主催".repeat(8), prize: "景品".repeat(8),
+      deadline: "2026/12/09 17:00", category: "①完全代行", user_must: "とても長い注意事項".repeat(30),
+      url: "https://example.com/", evidence: "根拠".repeat(20), owner: "未振り分け", _left: 2 });
+    const short = card({ no: "31", name: "短い", deadline: "2026/12/09 17:00", _left: 2 });
+    for (const out of [long, short]) {
+      assert.ok(out.includes('<div class="cbody">'), "情報エリア .cbody が無い");
+      assert.ok(out.includes('</div><div class="assign">'), "情報エリアを閉じてから操作エリアが始まっていない");
+      assert.ok(out.endsWith("</div></article>"), "操作エリアの閉じ方が想定と違う");
+      // 情報エリアの中に担当ボタンが入っていない（ボタンはスクロールで動かない側）
+      const body = out.slice(out.indexOf('<div class="cbody">'), out.indexOf('<div class="assign">'));
+      assert.ok(!body.includes("data-owner="), "担当ボタンがスクロールする情報エリアの中にある");
+      assert.ok(body.includes('<a class="go"') || body.includes('<div class="detail"><b>応募先：</b>'), "情報エリアに公式ページが無い");
+    }
+  });
+
+  await test("画面: タブ・人別フィルターを変えたらカードの先頭へスクロールする", () => {
+    assert.ok(html.includes("function scrollToList(){"), "スクロール関数が無い");
+    assert.ok(html.includes("- header.offsetHeight"), "ヘッダーの高さを考えてスクロールしていない");
+    assert.ok(!html.includes('window.scrollTo({ top: 0, behavior: "smooth" })'), "タブ切替でページの先頭（キリ番）へ戻している");
+    assert.strictEqual((html.match(/scrollToList\(\);/g) || []).length, 3, "タブ・フィルター・行き先ボタンでスクロールしていない");
+  });
+
   await test("画面（実描画）：担当ボタンは名前と可否の2行固定で、可否の言葉で大きさが変わらない", () => {
     const card = loadCardHtml(html);
     const it = { no: "10", name: "テスト", deadline: "2026/12/09 17:00", owner: "むぎ",

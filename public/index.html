@@ -9,6 +9,9 @@
   :root{ --bg:#f6f4ef; --card:#fff; --ink:#22201c; --muted:#6f6a5e; --line:#e3ded2;
          --accent:#b3541e; --today:#c62828; --soon:#ef6c00; --ok:#2e7d32; }
   *{ box-sizing:border-box; }
+  /* 1枚目のカードが消えて次のカードが繰り上がるときに、ブラウザが勝手にスクロール位置を
+     調整すると担当ボタンの座標がずれるので、自動のアンカー調整は切っておく */
+  html, body{ overflow-anchor:none; }
   body{ margin:0; font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;
         background:var(--bg); color:var(--ink); -webkit-text-size-adjust:100%; }
   header{ position:sticky; top:0; z-index:10; background:var(--bg); padding:10px 12px 6px;
@@ -85,8 +88,19 @@
            border-radius:10px; background:var(--card); margin-top:6px; }
   main{ padding:10px 12px 40px; }
   .count{ font-size:13px; color:var(--muted); margin:2px 0 8px; }
+  /* ===== カードは「1枚＝1ページ」の固定高さ =====
+     連続で担当を振り分けるとき、タイトルや「本人がやること」の文章量でカードの高さが変わり、
+     「担当を決める」ボタンの位置が上下に動くのを防ぐ。
+     高さ＝画面の高さ（100dvh）− ヘッダー・タブ・検索欄・件数行の高さ（JSが実測して --card-chrome に入れる）。
+     PC等では大きくなりすぎないよう 680px を上限にする。 */
   .card{ background:var(--card); border:1px solid var(--line); border-radius:14px;
-         padding:12px; margin-bottom:10px; }
+         padding:12px; margin-bottom:10px;
+         display:flex; flex-direction:column; overflow:hidden;
+         height:min(calc(100vh - var(--card-chrome, 300px)), 680px);
+         height:min(calc(100dvh - var(--card-chrome, 300px) - env(safe-area-inset-bottom, 0px)), 680px); }
+  /* 上側＝情報エリア（文章が長い案件はここだけスクロールする） */
+  .cbody{ flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain;
+          -webkit-overflow-scrolling:touch; scrollbar-width:thin; }
   .card.today{ border:2px solid var(--today); }
   .card.expired{ opacity:.6; }
   .card.busy{ opacity:.7; }
@@ -122,7 +136,9 @@
   /* 担当ボタン：どのカードでも同じ位置・同じ大きさで並ぶよう固定グリッドにする
      上段＝本人・むぎ・きなこ・パッド（4列の均等幅）／下段＝やらない・× できなかった（2列の均等幅）
      文字は「名前」「可否」の2行に固定し、文字数で幅・高さが変わらないようにする。 */
-  .assign{ display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:6px; margin-top:10px; }
+  /* 下側＝操作エリア。margin-top:auto でカードの最下部に固定し、上の文章量に関係なく同じ位置に出す */
+  .assign{ display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:6px;
+           margin-top:auto; padding-top:8px; border-top:1px solid var(--line); }
   .assign .lab{ grid-column:1 / -1; font-size:12px; color:var(--muted); font-weight:600; }
   .assign button{ width:100%; min-width:0; height:48px; border:1px solid var(--line); background:var(--card); color:var(--ink);
         border-radius:10px; padding:0 3px; font-size:13px; line-height:1.15; white-space:nowrap; overflow:hidden;
@@ -514,6 +530,8 @@ function cardHtml(it){
     : '<button type="button" class="fail" data-no="' + esc(it.no) + '" data-failed="×"' + (busy ? " disabled" : "") + '>× できなかった</button>';
   const assignLabel = skipTab ? "担当に戻す：" : (TAB === "failed" ? "×を解除・担当を変える：" : "担当を決める：");
   return '<article class="card' + (left === 0 ? " today" : "") + (expired ? " expired" : "") + (busy ? " busy" : "") + '">'
+    // 上側＝情報エリア。長い案件はこの中だけスクロールし、下の担当ボタンは動かさない
+    + '<div class="cbody">'
     + '<div class="cardtop"><span class="no">No.' + esc(it.no || "-") + "</span>"
     + (creator ? '<span class="by">登録：' + esc(creator) + "</span>" : "")
     + "</div>"
@@ -533,9 +551,34 @@ function cardHtml(it){
     + (url ? '<a class="go" href="' + esc(url) + '" target="_blank" rel="noopener">公式ページを開く</a>'
            : '<div class="detail"><b>応募先：</b>' + esc(it.url || "URL未設定") + "（ボタンなし）</div>")
     + more
+    + "</div>"   // .cbody ここまで
     + '<div class="assign"><span class="lab">' + assignLabel + "</span>"
     + buttons + skipBtn + failBtn
     + "</div></article>";
+}
+
+// カードの高さを決めるための「ヘッダー下の余白」を実測する。
+// ヘッダー（ヘッダー・タブ・検索欄）＋ main の余白＋件数行を、カードの高さから差し引く。
+// どれもスクロールで動かない位置にあるので、両方の top の差で測ればスクロール位置に関係なく同じ値になる。
+function syncCardHeight(){
+  const header = document.querySelector("header");
+  const main = document.querySelector("main");
+  const card = document.querySelector("#list .card");
+  if(!header || !main || !card) return;   // カードが無いときは前の値をそのまま使う
+  const chrome = header.getBoundingClientRect().height
+    + (card.getBoundingClientRect().top - main.getBoundingClientRect().top)
+    + 10;   // 画面の一番下に残す余白（次のカードはこの下＝画面外）
+  document.documentElement.style.setProperty("--card-chrome", Math.round(chrome) + "px");
+}
+
+// タブ・人別フィルターを変えたら、カードの先頭がヘッダーのすぐ下に来るようにスクロールする
+// （カード1枚が画面1ページ分なので、そのまま1枚目がまるごと見える）
+function scrollToList(){
+  const header = document.querySelector("header");
+  const main = document.querySelector("main");
+  if(!header || !main) return;
+  const y = main.getBoundingClientRect().top + window.scrollY - header.offsetHeight;
+  window.scrollTo({ top: Math.max(0, Math.round(y)) });
 }
 
 function render(){
@@ -560,8 +603,9 @@ function render(){
       + '<div class="links"><button type="button" data-reload="1">もう一度読み込む</button></div></div>';
     return;
   }
-  if(!list.length){ el.innerHTML = emptyState(c); return; }
+  if(!list.length){ el.innerHTML = emptyState(c); syncCardHeight(); return; }
   el.innerHTML = list.map(cardHtml).join("");
+  syncCardHeight();   // カード・件数行の高さが変わったらカードの高さを測り直す
 }
 
 // ============ トースト ============
@@ -661,14 +705,14 @@ document.getElementById("tabs").addEventListener("click", e => {
   document.querySelectorAll("#tabs .tab").forEach(t => t.classList.toggle("on", t === b));
   render();
   renderCounter();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  scrollToList();
 });
 document.getElementById("filter").addEventListener("click", e => {
   const b = e.target.closest("button[data-filter]");
   if(!b) return;
   OWNER_FILTER = b.dataset.filter;
   render();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  scrollToList();
 });
 document.getElementById("list").addEventListener("click", e => {
   const goto = e.target.closest("button[data-goto]");
@@ -676,7 +720,7 @@ document.getElementById("list").addEventListener("click", e => {
     TAB = goto.dataset.goto;
     OWNER_FILTER = "全員";
     render();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    scrollToList();
     return;
   }
   if(e.target.closest("button[data-reload]")){ load(false); return; }
@@ -691,6 +735,11 @@ document.getElementById("toast").addEventListener("click", e => {
 });
 document.getElementById("refresh").addEventListener("click", () => load(false));
 document.getElementById("q").addEventListener("input", render);
+
+// 画面の回転・Safariのツールバーの伸縮で画面の高さが変わったら、カードの高さを測り直す
+window.addEventListener("resize", syncCardHeight);
+window.addEventListener("orientationchange", () => setTimeout(syncCardHeight, 200));
+if(window.visualViewport) window.visualViewport.addEventListener("resize", syncCardHeight);
 
 render();
 load(true);
