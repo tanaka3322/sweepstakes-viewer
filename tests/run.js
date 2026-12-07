@@ -279,12 +279,23 @@ async function main() {
     });
 
     // --- failed の設定・解除 ---
-    const before2 = initial.json.items.find((it) => it.no === "2");
-    const set2 = await client.patch("2", { failed: "×", by: "test" });
+    // seed の締切は固定日付なので、時間が経つと読むだけで消える（期限切れは auto purge）。
+    // そのため No は固定せず、期限内に残っている案件を後ろから選ぶ（パッドの検証は前から選ぶので衝突しない）。
+    const aliveForFailed = initial.json.items.map((it) => it.no);
+    const pickNoFromEnd = (want, back) =>
+      aliveForFailed.includes(want) ? want : aliveForFailed[aliveForFailed.length - 1 - back];
+    const noA = pickNoFromEnd("2", 0);
+    const noB = pickNoFromEnd("3", 1);
+    const noC = pickNoFromEnd("4", 2);
+    const noD = pickNoFromEnd("5", 3);
+    const noE = pickNoFromEnd("6", 4);
+    const noF = pickNoFromEnd("7", 5);
+    const before2 = initial.json.items.find((it) => it.no === noA);
+    const set2 = await client.patch(noA, { failed: "×", by: "test" });
     await test("PATCH で failed=× を設定でき、返却に failed が入る", () => {
       assert.strictEqual(set2.status, 200);
       assert.strictEqual(set2.json.item.failed, "×");
-      assert.strictEqual(set2.json.item.no, "2");
+      assert.strictEqual(set2.json.item.no, noA);
     });
 
     await test("×にしても owner と他の項目は変わらない", () => {
@@ -295,8 +306,8 @@ async function main() {
       assert.strictEqual(set2.json.item.updated_by, "test");
     });
 
-    const afterSet = await client.get("/api/items/2");
-    await test("GET /api/items/2 で failed=× が読み戻せる", () => {
+    const afterSet = await client.get("/api/items/" + noA);
+    await test("GET /api/items/○ で failed=× が読み戻せる", () => {
       assert.strictEqual(afterSet.status, 200);
       assert.strictEqual(afterSet.json.item.failed, "×");
     });
@@ -304,8 +315,8 @@ async function main() {
     const normalGet = await client.get("/api/items");
     await test("通常の GET /api/items でも×の案件は消えない", () => {
       assert.strictEqual(normalGet.status, 200);
-      const hit = normalGet.json.items.find((it) => it.no === "2");
-      assert.ok(hit, "No.2 が通常GETに無い");
+      const hit = normalGet.json.items.find((it) => it.no === noA);
+      assert.ok(hit, "No." + noA + " が通常GETに無い");
       assert.strictEqual(hit.failed, "×");
     });
 
@@ -313,12 +324,12 @@ async function main() {
     await test("GET /api/items?failed=1 は×だけを返す", () => {
       assert.strictEqual(onlyFailed.status, 200);
       assert.strictEqual(onlyFailed.json.count, 1);
-      assert.deepStrictEqual(onlyFailed.json.items.map((it) => it.no), ["2"]);
+      assert.deepStrictEqual(onlyFailed.json.items.map((it) => it.no), [noA]);
       assert.ok(onlyFailed.json.items.every((it) => it.failed === "×"));
     });
 
     await test("PATCH {failed:''} で解除できる（?failed=1 が0件に戻る）", async () => {
-      const out = await client.patch("2", { failed: "", by: "test" });
+      const out = await client.patch(noA, { failed: "", by: "test" });
       assert.strictEqual(out.status, 200);
       assert.strictEqual(out.json.item.failed, "");
       const list = await client.get("/api/items?failed=1");
@@ -326,19 +337,19 @@ async function main() {
     });
 
     await test("true は×、false は空欄に正規化される", async () => {
-      const on = await client.patch("3", { failed: true });
+      const on = await client.patch(noB, { failed: true });
       assert.strictEqual(on.json.item.failed, "×");
-      const off = await client.patch("3", { failed: false });
+      const off = await client.patch(noB, { failed: false });
       assert.strictEqual(off.json.item.failed, "");
     });
 
     await test("不正値は 400 bad_value（○・△・2・null以外の数字）", async () => {
       for (const bad of ["○", "◯", "△", "2", "××"]) {
-        const out = await client.patch("4", { failed: bad });
+        const out = await client.patch(noC, { failed: bad });
         assert.strictEqual(out.status, 400, "値 " + JSON.stringify(bad) + " が通ってしまった");
         assert.strictEqual(out.json.error, "bad_value");
       }
-      const still = await client.get("/api/items/4");
+      const still = await client.get("/api/items/" + noC);
       assert.strictEqual(still.json.item.failed, "");
     });
 
@@ -349,14 +360,14 @@ async function main() {
     });
 
     // --- bulk ---
-    const owner5 = (await client.get("/api/items/5")).json.item.owner;
+    const owner5 = (await client.get("/api/items/" + noD)).json.item.owner;
     await test("bulk で failed をまとめて更新（1件失敗しても他は通る）", async () => {
       const out = await client.post("/api/items/bulk", {
         updates: [
-          { no: "5", failed: "×" },
-          { no: "6", failed: "×" },
+          { no: noD, failed: "×" },
+          { no: noE, failed: "×" },
           { no: "999", failed: "×" },
-          { no: "7", failed: "△" },
+          { no: noF, failed: "△" },
         ],
         by: "bulk-test",
       });
@@ -365,20 +376,20 @@ async function main() {
       assert.strictEqual(out.json.updated, 2);
       assert.strictEqual(out.json.failed.length, 2);
       const errs = out.json.failed.map((f) => f.no + ":" + f.error).sort();
-      assert.deepStrictEqual(errs, ["7:bad_value", "999:no_not_found"]);
+      assert.deepStrictEqual(errs, [noF + ":bad_value", "999:no_not_found"].sort());
     });
 
-    await test("bulk後の?failed=1 は No.5・No.6 の2件", async () => {
+    await test("bulk後の?failed=1 は指定の2件", async () => {
       const out = await client.get("/api/items?failed=1");
       assert.strictEqual(out.json.count, 2);
-      assert.deepStrictEqual(out.json.items.map((it) => it.no).sort(), ["5", "6"]);
-      const five = out.json.items.find((it) => it.no === "5");
+      assert.deepStrictEqual(out.json.items.map((it) => it.no).sort(), [noD, noE].sort());
+      const five = out.json.items.find((it) => it.no === noD);
       assert.strictEqual(five.owner, owner5);
     });
 
     await test("bulk で解除もできる", async () => {
       const out = await client.post("/api/items/bulk", {
-        updates: [{ no: "5", failed: "" }, { no: "6", failed: "" }],
+        updates: [{ no: noD, failed: "" }, { no: noE, failed: "" }],
         by: "bulk-test",
       });
       assert.strictEqual(out.json.updated, 2);
@@ -387,7 +398,7 @@ async function main() {
     });
 
     // --- できなかった理由（failed_reason） ---
-    const frUsed = new Set(["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "999"]);
+    const frUsed = new Set([noA, noB, noC, noD, noE, noF, "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "999"]);
     const frSpare = initial.json.items.map((it) => it.no).filter((no) => !frUsed.has(no));
     const frA = frSpare[0];
     const frB = frSpare[1];
@@ -638,6 +649,120 @@ async function main() {
       assert.strictEqual(readBack.json.history.length, 2);
       assert.strictEqual(readBack.json.history[1].note, "X懸賞7件応募");
     });
+
+    // ================= 今日の応募数（JSTの当日・担当は問わない） =================
+    const storeLib = require("../lib/store");
+    const todayDay = storeLib.jstDay(Date.now());
+    const todayLabel = todayDay.replace(/-/g, "/");   // 2026/12/07
+
+    let baseToday = 0;
+    const firstCounter = await client.get("/api/counter");
+    await test("今日の応募数: today:{date,count} を返す（日付はJSTの当日）", () => {
+      assert.ok(firstCounter.json.today, "today が無い");
+      assert.strictEqual(firstCounter.json.today.date, todayDay);
+      assert.strictEqual(typeof firstCounter.json.today.count, "number");
+      assert.ok(firstCounter.json.today.count >= 0);
+      baseToday = firstCounter.json.today.count;
+    });
+
+    const todayItem = await client.post("/api/items", {
+      no: "9601", name: "今日の応募数テスト", sponsor: "テスト", prize: "-",
+      deadline: "2026/12/31 23:59", status: "未応募", url: "https://example.com/today",
+    });
+    await test("今日の応募数: テスト用の案件を追加できる", () => {
+      assert.strictEqual(todayItem.status, 201);
+    });
+
+    const appliedToday = await client.patch("9601", { status: "応募済（" + todayLabel + " むぎ代行）", by: "むぎ" });
+    const afterApply = await client.get("/api/counter");
+    await test("今日の応募数: 応募済にしたら自動で+1（PATCHだけで数える）", () => {
+      assert.strictEqual(appliedToday.status, 200);
+      assert.ok(appliedToday.json.item.applied_at, "applied_at が記録されていない");
+      assert.strictEqual(afterApply.json.today.count, baseToday + 1);
+      assert.ok(redis.log.some((c) => c[0] === "HINCRBY" && c[1] === "sweep:applied_days" && c[3] === "1"),
+        "日ごとの記録に加算していない");
+    });
+
+    const sameAgain = await client.patch("9601", { status: "応募済（" + todayLabel + " むぎ代行）", by: "むぎ" });
+    const afterSame = await client.get("/api/counter");
+    await test("今日の応募数: 同じ応募済を書き直しても二重に数えない", () => {
+      assert.strictEqual(sameAgain.status, 200);
+      assert.strictEqual(afterSame.json.today.count, baseToday + 1);
+    });
+
+    const editedToday = await client.patch("9601", { status: "応募済（" + todayLabel + " むぎ代行）・確認", by: "むぎ" });
+    const afterEdit = await client.get("/api/counter");
+    await test("今日の応募数: 同じ日の文言修正でも増やさない", () => {
+      assert.strictEqual(editedToday.status, 200);
+      assert.strictEqual(afterEdit.json.today.count, baseToday + 1);
+    });
+
+    const ownerOnly = await client.patch("9601", { owner: "むぎ", by: "サイト" });
+    const afterOwner = await client.get("/api/counter");
+    await test("今日の応募数: 担当を変えるだけでは動かない", () => {
+      assert.strictEqual(ownerOnly.status, 200);
+      assert.strictEqual(afterOwner.json.today.count, baseToday + 1);
+    });
+
+    const reverted = await client.patch("9601", { status: "未応募", by: "むぎ" });
+    const afterRevert = await client.get("/api/counter");
+    await test("今日の応募数: 応募済を戻したら-1（応募していない状態に戻す）", () => {
+      assert.strictEqual(reverted.status, 200);
+      assert.strictEqual(reverted.json.item.applied_at, "", "applied_at が残っている");
+      assert.strictEqual(afterRevert.json.today.count, baseToday);
+    });
+
+    const againSameDay = await client.patch("9601", { status: "応募済（" + todayLabel + " きなこ代行）", by: "きなこ" });
+    const afterAgain = await client.get("/api/counter");
+    await test("今日の応募数: 戻したあと同じ日に再応募すればまた+1", () => {
+      assert.strictEqual(againSameDay.status, 200);
+      assert.strictEqual(afterAgain.json.today.count, baseToday + 1);
+    });
+
+    await test("今日の応募数: 誰が応募しても同じ数に加わる（むぎ・きなこ・パッド・本人）", async () => {
+      const before = (await client.get("/api/counter")).json.today.count;
+      let add = 0;
+      const pairs = [
+        ["9602", "パッド"], ["9603", "きなこ"], ["9604", "本人"], ["9605", "むぎ"],
+      ];
+      for (const [no, who] of pairs) {
+        await client.post("/api/items", { no, name: "担当別テスト " + no, deadline: "2026/12/31 23:59", status: "未応募" });
+        await client.patch(no, { status: "応募済（" + todayLabel + " " + who + "代行）", by: who });
+        add += 1;
+      }
+      const after = (await client.get("/api/counter")).json.today.count;
+      assert.strictEqual(after, before + add);
+    });
+
+    await test("今日の応募数: 日付の決め方（applied_at → statusの日付 → updated_at）", () => {
+      assert.strictEqual(storeLib.jstDay("2026-12-07T14:59:59.000Z"), "2026-12-07");
+      assert.strictEqual(storeLib.jstDay("2026-12-07T15:00:00.000Z"), "2026-12-08");
+      assert.strictEqual(storeLib.jstDay("2026-12-07T14:00:00.000Z"), "2026-12-07");
+      assert.strictEqual(storeLib.jstDay(""), "");
+      assert.strictEqual(storeLib.statusDay("応募済（2026/12/07 パッド代行）・14回目（最終）"), "2026-12-07");
+      assert.strictEqual(storeLib.statusDay("応募済（2026/2/3）"), "2026-02-03");
+      assert.strictEqual(storeLib.statusDay("応募済"), "");
+      assert.strictEqual(storeLib.statusDay("未応募（2026/12/07）"), "");
+      assert.strictEqual(storeLib.appliedDayOf({ status: "応募済（2026/12/06 むぎ代行）", updated_at: "2026-12-07T01:00:00.000Z" }), "2026-12-06");
+      assert.strictEqual(storeLib.appliedDayOf({ status: "応募済", updated_at: "2026-12-07T01:00:00.000Z" }), "2026-12-07");
+      assert.strictEqual(storeLib.appliedDayOf({ status: "応募済", applied_at: "2026-12-02T01:00:00.000Z", updated_at: "2026-12-07T01:00:00.000Z" }), "2026-12-02");
+      assert.strictEqual(storeLib.appliedDayOf({ status: "未応募", updated_at: "2026-12-07T01:00:00.000Z" }), "");
+    });
+
+    await test("今日の応募数: 移行前のデータも status の日付で数えられる（集計の土台）", () => {
+      const items = [
+        { no: "1", status: "応募済（" + todayLabel + " むぎ代行）" },
+        { no: "2", status: "応募済（2020/01/01 パッド代行）" },
+        { no: "3", status: "未応募" },
+      ];
+      assert.strictEqual(storeLib.countAppliedOn(items, todayDay), 1);
+      assert.strictEqual(storeLib.countAppliedOn(items, todayDay, "1"), 0);
+    });
+
+    // 今日の応募数の検証で入れた案件を片付ける（以降の件数チェックに影響させない）
+    for (const no of ["9601", "9602", "9603", "9604", "9605", "9606", "9607", "9608"]) {
+      await client.del(no);
+    }
 
     const patched = await client.call("PATCH", "/api/counter", { delta: -2, by: "サイト" });
     await test("PATCH でも同じように加算できる（負のdeltaで減算）", () => {
@@ -1066,7 +1191,7 @@ async function main() {
   await test("画面: 担当ボタンにパッドがあり、pad の可否を読んでラベルを付ける", () => {
     assert.ok(html.includes('const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];'), "OWNER_CHOICES にパッドが無い");
     assert.ok(html.includes('if(who === "パッド") return String(it.pad ?? "").trim();'), "capVal が pad を見ていない");
-    assert.ok(html.includes("むぎ・きなこ・パッド欄"), "凡例がパッドを説明していない");
+    // 検索欄の下の凡例（パッド欄の説明）は 2026-12-07 本人指示で削除したので、ここでは求めない
   });
 
   await test("画面: 担当ボタンは4列＋下2列の固定グリッドで、どのカードでも同じ位置・同じ大きさ", () => {
@@ -1132,6 +1257,35 @@ async function main() {
     assert.ok(html.includes('{ failed: "", failed_reason: "", by: "サイト" }'), "解除で理由を消していない");
     assert.ok(html.includes("it.failed_reason = before.failed_reason;"), "失敗時に理由を元に戻していない");
     assert.deepStrictEqual(logic.detailPairs({ failed_reason: "理由" }), [{ label: "×の理由", value: "理由" }]);
+  });
+
+  await test("画面: やらないは確認なしで即座に PATCH し、×の確認ダイアログは残す", () => {
+    // setOwner（担当の更新）の中身を取り出して、確認ダイアログが無いことを確かめる
+    function grabFn(sig) {
+      const start = html.indexOf(sig);
+      assert.ok(start >= 0, "画面に " + sig + " が無い");
+      let depth = 0;
+      for (let i = html.indexOf("{", start); i < html.length; i += 1) {
+        if (html[i] === "{") depth += 1;
+        else if (html[i] === "}") {
+          depth -= 1;
+          if (depth === 0) return html.slice(start, i + 1);
+        }
+      }
+      throw new Error(sig + " の終わりが見つからない");
+    }
+    const setOwner = grabFn("async function setOwner(");
+    assert.ok(!setOwner.includes("confirm("), "やらないを押したとき確認ダイアログが出る");
+    assert.ok(setOwner.includes('req("PATCH", "/" + encodeURIComponent(key), { owner, by: "サイト" }'),
+      "やらないの PATCH が送られない");
+    // 誤操作防止の確認は「× できなかった」側だけ残す
+    assert.ok(html.includes('window.confirm("No." + key + "「" + (it.name || "") + "」を「×（できなかった）」にします。'),
+      "×の確認ダイアログまで消している");
+    assert.ok(!html.includes('を「やらない」にします。'), "やらない用の確認文が残っている");
+    assert.ok(!html.includes("確認のうえ「やらない」タブ"), "凡例が確認ありのままになっている");
+    // 検索欄の下の説明欄（凡例）は丸ごと削除（2026-12-07 本人指示）
+    assert.ok(!html.includes('class="legend"'), "検索欄の下の説明欄（legend）が残っている");
+    assert.ok(!html.includes("担当ボタンの色はその人の可否です"), "説明欄の文言が残っている");
   });
 
   await test("詳細欄: ×の理由があるときだけ「×の理由」を返す", () => {
@@ -1311,7 +1465,15 @@ async function main() {
   await test("画面: 7セグ風デジタル表示の要素・色・SVG描画がある", () => {
     assert.ok(html.includes('id="kiriSeg"'), "7セグ表示の器が無い");
     assert.ok(html.includes('id="kiriPlain"'), "数字の併記が無い");
-    assert.ok(html.includes('id="kiriSub"'), "キリ番までの残り表示が無い");
+    assert.ok(html.includes('id="kiriSub"') === false, "「次のキリ番」の行（kiriSub）が残っている");
+    assert.ok(html.includes('id="kiriToday"'), "今日の応募数の行が無い");
+    assert.ok(html.includes('id="kiriTodayNum"'), "今日の応募数の数字が無い");
+    assert.ok(html.includes("今日の応募数："), "「今日の応募数：」の文字が無い");
+    assert.ok(!html.includes("次のキリ番"), "「次のキリ番」の文字が残っている");
+    /* 今日の応募数は累計の下・最終更新の上に置く */
+    assert.ok(html.indexOf('id="kiriPlain"') < html.indexOf('id="kiriToday"'), "今日の応募数が累計より上にある");
+    assert.ok(html.indexOf('id="kiriToday"') < html.indexOf('id="kiriNote"'), "今日の応募数が最終更新より下にある");
+    assert.ok(html.includes("COUNTER.today"), "APIの today を読んでいない");
     assert.ok(html.includes('id="kiriNote"'), "更新者・時刻の補足が無い");
     assert.ok(html.includes("応募キリ番カウンター"), "見出しが無い");
     assert.ok(html.includes('id="kiriChipCount"'), "ヘッダーの常時表示が無い");

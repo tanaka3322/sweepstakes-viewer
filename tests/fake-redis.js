@@ -67,6 +67,15 @@ function createFakeRedis() {
           for (const f of args.slice(1)) if (h.delete(f)) n += 1;
           return { result: n };
         }
+        case "HINCRBY": {
+          const h = hash(args[0]);
+          const cur = Number(h.has(args[1]) ? h.get(args[1]) : 0);
+          const by = Number(args[2]);
+          if (!Number.isFinite(cur) || !Number.isFinite(by)) return { error: "ERR value is not an integer or out of range" };
+          const next = cur + by;
+          h.set(args[1], String(next));
+          return { result: next };
+        }
         case "RENAME": {
           const from = args[0], to = args[1];
           if (!hashes.has(from) && !strings.has(from)) return { error: "ERR no such key" };

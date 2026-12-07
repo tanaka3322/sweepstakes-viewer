@@ -1,6 +1,8 @@
 'use strict';
 // GET   /api/counter … 応募キリ番カウンター（応募した数）を返す
-//   { ok:true, count, initialized, updated_at, updated_by, note, history }
+//   { ok:true, count, initialized, updated_at, updated_by, note, history,
+//     today:{ date:'2026-12-07', count:12, tally, aggregate } }
+//   today は「今日（JST 0:00〜23:59）に応募完了になった件数」。担当（むぎ・きなこ・パッド・本人）は問わない。
 //   まだ保存が無いときは initialized:false で、DBの「応募済」件数を initial_candidate として返す
 //   （GETでは書き込まない）。
 //

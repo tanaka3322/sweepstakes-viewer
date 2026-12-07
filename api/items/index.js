@@ -7,7 +7,7 @@ const store = require('../../lib/store');
 const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
 
 // 画面・外部連携の動作確認用の版（package.json の version と揃える）
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 // 本番でどのコミットが動いているか（Vercel が入れる環境変数。ローカルでは null）
 const APP_COMMIT = String(process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || null;
 
