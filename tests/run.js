@@ -1245,6 +1245,24 @@ async function main() {
     }
   });
 
+  await test("画面（実描画）：企業名（主催）と景品は別の行に出し、片方が空ならその行は出さない", () => {
+    assert.ok(html.includes(".sub span{ display:block; }"), "主催と景品を行分けするCSSが無い");
+    const card = loadCardHtml(html);
+    const both = card({ no: "40", name: "タイトル", sponsor: "日東エネルギー 広報係", prize: "オリジナルカレンダー 10名", deadline: "2026/12/09", _left: 2 });
+    assert.ok(both.includes('<div class="sub"><span class="sp">日東エネルギー 広報係</span><span class="pz">オリジナルカレンダー 10名</span></div>'),
+      "主催と景品が別の行（span）になっていない");
+    assert.ok(!both.includes(" ／ "), "1行に詰める区切り（／）が残っている");
+    const prizeOnly = card({ no: "41", name: "x", prize: "図書カード 5名", deadline: "2026/12/09", _left: 2 });
+    assert.ok(prizeOnly.includes('<div class="sub"><span class="pz">図書カード 5名</span></div>'), "景品だけのときに行が崩れる");
+    const sponsorOnly = card({ no: "42", name: "x", sponsor: "主催だけ", deadline: "2026/12/09", _left: 2 });
+    assert.ok(sponsorOnly.includes('<div class="sub"><span class="sp">主催だけ</span></div>'), "主催だけのときに行が崩れる");
+    const none = card({ no: "43", name: "x", deadline: "2026/12/09", _left: 2 });
+    assert.ok(!none.includes('class="sub"'), "どちらも空なのに空行が出ている");
+    const evil = card({ no: "44", name: "x", sponsor: "<b>主催</b>", prize: "&景品", deadline: "2026/12/09", _left: 2 });
+    assert.ok(evil.includes('<span class="sp">&lt;b&gt;主催&lt;/b&gt;</span>'), "主催がエスケープされていない");
+    assert.ok(evil.includes('<span class="pz">&amp;景品</span>'), "景品がエスケープされていない");
+  });
+
   await test("画面: タブ・人別フィルターを変えたらカードの先頭へスクロールする", () => {
     assert.ok(html.includes("function scrollToList(){"), "スクロール関数が無い");
     assert.ok(html.includes("- header.offsetHeight"), "ヘッダーの高さを考えてスクロールしていない");

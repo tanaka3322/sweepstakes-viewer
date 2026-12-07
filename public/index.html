@@ -121,6 +121,9 @@
   .more dd{ margin:0; flex:1 1 auto; white-space:pre-wrap; overflow-wrap:anywhere; }
   .name{ font-size:16px; font-weight:700; line-height:1.4; }
   .sub{ font-size:13px; color:var(--muted); margin-top:2px; line-height:1.5; }
+  /* 企業名（主催）と景品は別の行に出す。長い主催名・景品名が1行に詰まって読みにくくならないように */
+  .sub span{ display:block; }
+  .sub span + span{ margin-top:1px; }
   .row{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .chip{ font-size:12px; border-radius:999px; padding:4px 9px; background:#f0ead9; }
   .chip.dl-today{ background:var(--today); color:#fff; font-weight:700; }
@@ -499,6 +502,11 @@ function cardHtml(it){
     : left > 0 && left <= 3 ? '<span class="chip dl-soon">あと' + left + '日</span>'
     : left > 0 ? '<span class="chip">あと' + left + '日</span>'
     : '<span class="chip">期限切れ</span>';
+  // 企業名（主催）と景品は別の行に出す（1行に「主催 ／ 景品」と詰めると読みにくい）
+  const subParts = [];
+  if(String(it.sponsor || "").trim()) subParts.push('<span class="sp">' + esc(it.sponsor) + "</span>");
+  if(String(it.prize || "").trim()) subParts.push('<span class="pz">' + esc(it.prize) + "</span>");
+  const subHtml = subParts.length ? '<div class="sub">' + subParts.join("") + "</div>" : "";
   const done = isDone(it);
   const url = safeUrl(it.url);
   const busy = BUSY.has(String(it.no));
@@ -536,7 +544,7 @@ function cardHtml(it){
     + (creator ? '<span class="by">登録：' + esc(creator) + "</span>" : "")
     + "</div>"
     + '<div class="name">' + esc(it.name) + "</div>"
-    + '<div class="sub">' + esc(it.sponsor) + " ／ " + esc(it.prize) + "</div>"
+    + subHtml
     + '<div class="row">' + dlChip
     + '<span class="chip">締切 ' + esc(it.deadline) + "</span>"
     + (done ? '<span class="chip done">' + esc(it.status) + "</span>" : '<span class="chip">' + esc(it.status) + "</span>")
