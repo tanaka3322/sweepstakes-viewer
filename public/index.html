@@ -309,7 +309,9 @@ async function reqAt(base, method, path, body, timeoutMs, extraHeaders){
     }
     const res = await fetch(base + (path || ""), opt);
     // 一覧の応答だけが ETag を持つ。次の取得のために覚えておく。
-    const tag = res.headers && typeof res.headers.get === "function" ? res.headers.get("ETag") : null;
+    // Vercel の圧縮が入ると ETag は CDN の値に置き換わるので、自前の値（X-Sweep-ETag）を優先する。
+    const tag = res.headers && typeof res.headers.get === "function"
+      ? (res.headers.get("X-Sweep-ETag") || res.headers.get("ETag")) : null;
     if(tag) LOAD_ETAG = tag;
     // 304（変わっていない）は本文が無く、res.ok も false になる。本文を読む前に返す。
     if(res.status === 304) return { ok: true, notModified: true };
@@ -333,8 +335,9 @@ function req(method, path, body, timeoutMs, headers){ return reqAt(API, method, 
 async function load(quiet, fresh){
   if(!quiet) setMeta("読み込み中…");
   try{
-    // 変わっていないときは 304 で済ませる（If-None-Match）。?t= のようなキャッシュ避けは使わない。
-    const headers = LOAD_ETAG ? { "If-None-Match": LOAD_ETAG } : {};
+    // 変わっていないときは 304 で済ませる。?t= のようなキャッシュ避けは使わない。
+    // If-None-Match に加えて X-Sweep-If-None-Match も送る（CDNがETagを置き換えても自前の値で判定できる）。
+    const headers = LOAD_ETAG ? { "If-None-Match": LOAD_ETAG, "X-Sweep-If-None-Match": LOAD_ETAG } : {};
     const out = await req("GET", "?include_hidden=1" + (fresh ? "&fresh=1" : ""), null, 12000, headers);
     LOAD_ERROR = "";
     LOADED = true;

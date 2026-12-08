@@ -1066,6 +1066,17 @@ async function main() {
       assert.strictEqual(afterWrite.status, 200, "書き込み後も 304 になっている");
     });
 
+    await test("軽量化: X-Sweep-If-None-Match でも 304（VercelがETagを置き換える環境向け）", async () => {
+      const first = await client.get("/api/items?include_hidden=1");
+      const tag = first.headers.get("x-sweep-etag");
+      assert.ok(tag, "X-Sweep-ETag が返っていない");
+      const again = await client.getWith("/api/items?include_hidden=1", { "x-sweep-if-none-match": tag });
+      assert.strictEqual(again.status, 304, "X-Sweep-If-None-Match で 304 にならない");
+      assert.strictEqual(again.json, null, "304 なのに本文がある");
+      const other = await client.getWith("/api/items?include_hidden=1", { "x-sweep-if-none-match": '"deadbeef"' });
+      assert.strictEqual(other.status, 200, "違う値なのに 304 になった");
+    });
+
     await test("軽量化: キャッシュと本物のDBがずれていたら読み直す（ほかの書き込みを見逃さない）", async () => {
       await client.get("/api/items?include_hidden=1");           // キャッシュを作る
       // ほかのインスタンス（むぎ・きなこ）が直接書いた状況を、擬似Redisへ直接触って作る
@@ -2083,7 +2094,14 @@ async function main() {
       return {
         status: r.status,
         ok: r.status >= 200 && r.status < 300,
-        headers: { get: (k) => (String(k).toLowerCase() === "etag" ? (r.etag || null) : null) },
+        headers: {
+          get: (k) => {
+            const key = String(k).toLowerCase();
+            if (key === "x-sweep-etag") return r.xetag || null;
+            if (key === "etag") return r.etag || null;
+            return null;
+          },
+        },
         json: async () => {
           if (r.body === undefined) throw new Error("本文なし");
           return r.body;
@@ -2099,7 +2117,7 @@ async function main() {
   await test("画面: 一覧の取得に ?t=<時刻> を付けず、ETag を If-None-Match で送る", async () => {
     const ui = loadUiHarness(htmlUi);
     ui.responses.push({
-      status: 200, etag: '"etag-1"',
+      status: 200, etag: 'W/"100c-cdn"', xetag: '"etag-1"',
       body: { ok: true, items: [{ no: "1", name: "A" }], updated_at: "2026-12-09T00:00:00.000Z" },
     });
     await vm.runInContext("load(true)", ui);
@@ -2107,15 +2125,17 @@ async function main() {
     assert.ok(ui.calls[0].url.indexOf("include_hidden=1") >= 0, "一覧の条件が違う: " + ui.calls[0].url);
     assert.ok(ui.calls[0].url.indexOf("t=") < 0, "?t= を付けている: " + ui.calls[0].url);
     assert.ok(!("If-None-Match" in ui.calls[0].headers), "初回から If-None-Match を送っている");
-    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"', "ETag を覚えていない");
+    // Vercel が ETag を CDN の値に置き換えても、自前の値（X-Sweep-ETag）を覚える
+    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"', "自前の ETag を覚えていない");
     assert.strictEqual(ui.ITEMS.length, 1);
     assert.strictEqual(ui.ITEMS[0].name, "A");
     assert.strictEqual(ui.LOAD_ERROR, "");
 
     // 2回目: 304（本文なし）→ 手元の一覧をそのまま使い、本文を読まない
-    ui.responses.push({ status: 304, etag: '"etag-1"' });
+    ui.responses.push({ status: 304, xetag: '"etag-1"' });
     await vm.runInContext("load(true)", ui);
     assert.strictEqual(ui.calls[1].headers["If-None-Match"], '"etag-1"', "If-None-Match を送っていない");
+    assert.strictEqual(ui.calls[1].headers["X-Sweep-If-None-Match"], '"etag-1"', "X-Sweep-If-None-Match を送っていない");
     assert.strictEqual(ui.ITEMS.length, 1, "304 で一覧が消えた");
     assert.strictEqual(ui.ITEMS[0].name, "A");
     assert.strictEqual(ui.LOAD_ERROR, "");
@@ -2124,10 +2144,10 @@ async function main() {
 
   await test("画面: 「最新を読み込む」は fresh=1 で猶予を飛ばし、変更なしならその旨を出す", async () => {
     const ui = loadUiHarness(htmlUi);
-    ui.responses.push({ status: 200, etag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    ui.responses.push({ status: 200, xetag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
     await vm.runInContext("load(true)", ui);
     // 変更なし（304）でも fresh=1 が付く（キャッシュの猶予を飛ばしてDBを見る）
-    ui.responses.push({ status: 304, etag: '"etag-1"' });
+    ui.responses.push({ status: 304, xetag: '"etag-1"' });
     await vm.runInContext("load(false, true)", ui);
     assert.ok(ui.calls[1].url.indexOf("fresh=1") >= 0, "fresh=1 が付いていない: " + ui.calls[1].url);
     assert.strictEqual(ui.calls[1].headers["If-None-Match"], '"etag-1"');
@@ -2139,10 +2159,10 @@ async function main() {
 
   await test("画面: 新しい本文が返ったら置き換え、ETag もそれに合わせる", async () => {
     const ui = loadUiHarness(htmlUi);
-    ui.responses.push({ status: 200, etag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    ui.responses.push({ status: 200, xetag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
     await vm.runInContext("load(true)", ui);
     ui.responses.push({
-      status: 200, etag: '"etag-2"',
+      status: 200, xetag: '"etag-2"',
       body: { ok: true, items: [{ no: "1", name: "B" }, { no: "2", name: "C" }], updated_at: "2026-12-09T01:00:00.000Z" },
     });
     await vm.runInContext("load(true)", ui);
