@@ -113,6 +113,9 @@ module.exports = async (req, res) => {
       return send(res, 200, {
         ok: true,
         source: 'db',
+        // 本文にも ETag を入れる：Vercel の圧縮/キャッシュが応答ヘッダーを置き換えても、
+        // 画面が次の取得で If-None-Match（X-Sweep-If-None-Match）に使えるようにするため。
+        etag,
         count: items.length,
         items,
         updated_at: meta.updated_at || null,

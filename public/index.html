@@ -350,6 +350,8 @@ async function load(quiet, fresh){
     }
     ITEMS = Array.isArray(out.items) ? out.items : [];
     LAST_UPDATED = out.updated_at || null;
+    // 本文に入っている ETag を優先する（応答ヘッダーは CDN に置き換えられることがある）
+    if(out && typeof out.etag === "string" && out.etag) LOAD_ETAG = out.etag;
     render();
     loadCounter(true);
     if(!quiet) toast("最新の内容にしました（" + ITEMS.length + "件）");

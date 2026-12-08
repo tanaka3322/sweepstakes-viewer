@@ -1070,11 +1070,14 @@ async function main() {
       const first = await client.get("/api/items?include_hidden=1");
       const tag = first.headers.get("x-sweep-etag");
       assert.ok(tag, "X-Sweep-ETag が返っていない");
+      // 本文にも同じ ETag が入っている（画面は本文から拾う）
+      assert.strictEqual(first.json.etag, tag, "本文の etag がヘッダーと違う");
       const again = await client.getWith("/api/items?include_hidden=1", { "x-sweep-if-none-match": tag });
       assert.strictEqual(again.status, 304, "X-Sweep-If-None-Match で 304 にならない");
       assert.strictEqual(again.json, null, "304 なのに本文がある");
       const other = await client.getWith("/api/items?include_hidden=1", { "x-sweep-if-none-match": '"deadbeef"' });
       assert.strictEqual(other.status, 200, "違う値なのに 304 になった");
+      assert.ok(other.json.etag, "本文に etag が無い");
     });
 
     await test("軽量化: キャッシュと本物のDBがずれていたら読み直す（ほかの書き込みを見逃さない）", async () => {
@@ -2117,16 +2120,16 @@ async function main() {
   await test("画面: 一覧の取得に ?t=<時刻> を付けず、ETag を If-None-Match で送る", async () => {
     const ui = loadUiHarness(htmlUi);
     ui.responses.push({
-      status: 200, etag: 'W/"100c-cdn"', xetag: '"etag-1"',
-      body: { ok: true, items: [{ no: "1", name: "A" }], updated_at: "2026-12-09T00:00:00.000Z" },
+      status: 200, etag: 'W/"100c-cdn"',
+      body: { ok: true, etag: '"etag-1"', items: [{ no: "1", name: "A" }], updated_at: "2026-12-09T00:00:00.000Z" },
     });
     await vm.runInContext("load(true)", ui);
     assert.strictEqual(ui.calls.length, 1, "fetch の回数が違う");
     assert.ok(ui.calls[0].url.indexOf("include_hidden=1") >= 0, "一覧の条件が違う: " + ui.calls[0].url);
     assert.ok(ui.calls[0].url.indexOf("t=") < 0, "?t= を付けている: " + ui.calls[0].url);
     assert.ok(!("If-None-Match" in ui.calls[0].headers), "初回から If-None-Match を送っている");
-    // Vercel が ETag を CDN の値に置き換えても、自前の値（X-Sweep-ETag）を覚える
-    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"', "自前の ETag を覚えていない");
+    // Vercel が ETag ヘッダーを CDN の値に置き換えても、本文に入っている自前の値を覚える
+    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"', "本文の ETag を使っていない");
     assert.strictEqual(ui.ITEMS.length, 1);
     assert.strictEqual(ui.ITEMS[0].name, "A");
     assert.strictEqual(ui.LOAD_ERROR, "");
