@@ -14,6 +14,9 @@
   };
   var HIDDEN_OWNERS = ["やらない", "応募しない"];
   var OWNER_FILTERS = ["全員", "本人", "むぎ", "きなこ", "パッド"];
+  // 毎日応募タブは担当が決まっていない案件も混ざるので、「未振り分け」も選べる。
+  var UNASSIGNED_FILTER = "未振り分け";
+  var DAILY_FILTERS = ["全員", "未振り分け", "本人", "むぎ", "きなこ", "パッド"];
 
   function parseDeadline(s) {
     if (!s) return null;
@@ -126,10 +129,22 @@
     return Math.max(0, nextKiri(v) - v);
   }
 
-  // 人別フィルター（振り分け済み・×タブ用）。「全員」はそのまま返す。
+  // 人別フィルター（振り分け済み・×・毎日応募タブ用）。「全員」はそのまま返す。
+  // 「未振り分け」は担当が空・未振り分け・未定・保留などの案件をまとめて返す。
   function filterByOwner(list, who) {
-    if (!who || who === "全員") return list.slice();
-    return list.filter(function (it) { return ownerOf(it) === who; });
+    var arr = list || [];
+    if (!who || who === "全員") return arr.slice();
+    if (who === UNASSIGNED_FILTER) {
+      return arr.filter(function (it) { return isUnassigned(it); });
+    }
+    return arr.filter(function (it) { return ownerOf(it) === who; });
+  }
+
+  // タブごとのフィルターの選択肢。空配列のタブはフィルター行を出さない。
+  function filtersForTab(tab) {
+    if (tab === "daily") return DAILY_FILTERS.slice();
+    if (tab === "assigned" || tab === "failed") return OWNER_FILTERS.slice();
+    return [];
   }
 
   // ===== 検索（No・キャンペーン名・主催） =====
@@ -252,6 +267,8 @@
     TAB_NAMES: TAB_NAMES,
     HIDDEN_OWNERS: HIDDEN_OWNERS,
     OWNER_FILTERS: OWNER_FILTERS,
+    DAILY_FILTERS: DAILY_FILTERS,
+    UNASSIGNED_FILTER: UNASSIGNED_FILTER,
     parseDeadline: parseDeadline,
     startOfDay: startOfDay,
     daysLeft: daysLeft,
@@ -274,6 +291,7 @@
     nextKiri: nextKiri,
     kiriLeft: kiriLeft,
     filterByOwner: filterByOwner,
+    filtersForTab: filtersForTab,
     formatCounter: formatCounter,
     SEVEN_SEG: SEVEN_SEG,
     sevenSeg: sevenSeg,

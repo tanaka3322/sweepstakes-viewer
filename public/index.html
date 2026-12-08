@@ -80,10 +80,14 @@
   .filter .lab{ flex:0 0 auto; font-size:12px; color:var(--muted); font-weight:600; }
   .filter button{ flex:0 0 auto; border:1px solid var(--line); background:var(--card); color:var(--ink);
         border-radius:999px; padding:7px 13px; font-size:13px; min-height:36px; }
+  /* そのタブで使わない選択肢（振り分け済みでは「未振り分け」など）は出さない */
+  .filter button[hidden]{ display:none; }
   .filter button.on{ background:var(--ink); border-color:var(--ink); color:#fff; font-weight:700; }
   .filter button .cnt{ display:inline-block; margin-left:4px; font-size:11px; font-weight:700;
         color:var(--muted); background:#efe9dc; border-radius:999px; padding:0 6px; }
   .filter button.on .cnt{ background:rgba(255,255,255,.28); color:#fff; }
+  /* 毎日応募は選択肢が6つ（全員＋未振り分け＋4人）あるので、横スクロールで隠さず2段に折り返して全部見せる */
+  .filter.wrap{ flex-wrap:wrap; overflow:visible; row-gap:6px; }
   .search{ width:100%; font-size:16px; padding:10px 12px; border:1px solid var(--line);
            border-radius:10px; background:var(--card); margin-top:6px; }
   main{ padding:10px 12px 40px; }
@@ -212,6 +216,7 @@
   <div class="filter" id="filter" hidden>
     <span class="lab">人別：</span>
     <button type="button" data-filter="全員" class="on">全員<span class="cnt">-</span></button>
+    <button type="button" data-filter="未振り分け" hidden>未振り分け<span class="cnt">-</span></button>
     <button type="button" data-filter="本人">本人<span class="cnt">-</span></button>
     <button type="button" data-filter="むぎ">むぎ<span class="cnt">-</span></button>
     <button type="button" data-filter="きなこ">きなこ<span class="cnt">-</span></button>
@@ -271,7 +276,6 @@ const TAB_NAMES = LOGIC.TAB_NAMES;
 const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];
 const CAP_LABEL = LOGIC.CAP_LABEL;
 const CAP_SHORT = LOGIC.CAP_SHORT;
-const FILTER_TABS = ["assigned", "failed"];
 
 // ============ 振り分け判定（logic.js と共通） ============
 function isUnassigned(it){ return LOGIC.isUnassigned(it); }
@@ -445,14 +449,20 @@ function counts(){
 
 function renderFilter(){
   const wrap = document.getElementById("filter");
-  const show = FILTER_TABS.includes(TAB);
-  wrap.hidden = !show;
-  if(!show) return;
+  const choices = LOGIC.filtersForTab(TAB);   // 毎日応募は「未振り分け」も選べる
+  wrap.hidden = !choices.length;
+  if(!choices.length) return;
+  const lab = wrap.querySelector(".lab");
+  if(lab) lab.textContent = TAB === "daily" ? "担当：" : "人別：";
+  wrap.classList.toggle("wrap", TAB === "daily");   // 毎日応募は6つを2段に折り返す
+  const base = ITEMS.filter(it => tabOf(it) === TAB);
   wrap.querySelectorAll("button[data-filter]").forEach(b => {
     const who = b.dataset.filter;
-    b.classList.toggle("on", who === OWNER_FILTER);
+    const use = choices.indexOf(who) >= 0;
+    b.hidden = !use;
+    b.classList.toggle("on", use && who === OWNER_FILTER);
     const badge = b.querySelector(".cnt");
-    if(badge) badge.textContent = String(LOGIC.filterByOwner(ITEMS.filter(it => tabOf(it) === TAB), who).length);
+    if(badge) badge.textContent = String(use ? LOGIC.filterByOwner(base, who).length : 0);
   });
 }
 
@@ -471,7 +481,9 @@ function filtered(){
   const q = document.getElementById("q").value.trim();
   let list = LOGIC.decorate(ITEMS, now);
   list = list.filter(it => tabOf(it) === TAB);
-  if(FILTER_TABS.includes(TAB)) list = LOGIC.filterByOwner(list, OWNER_FILTER);
+  // 人別フィルター（毎日応募は「未振り分け」も）。そのタブに無い選択肢が残っていたら全員に戻す
+  const choices = LOGIC.filtersForTab(TAB);
+  if(choices.length) list = LOGIC.filterByOwner(list, choices.indexOf(OWNER_FILTER) >= 0 ? OWNER_FILTER : "全員");
   if(q) list = list.filter(it => LOGIC.matchesQuery(it, q));   // No・キャンペーン名・主催
   return LOGIC.sortForTab(list, TAB);   // 未振り分けは締切が近い順
 }
@@ -490,7 +502,7 @@ function emptyState(c){
   else if(TAB === "skip") msg = "やらない案件はまだありません。";
   const q = document.getElementById("q").value.trim();
   if(q) msg = "「" + q + "」に一致する案件はこのタブにありません。";
-  else if(FILTER_TABS.includes(TAB) && OWNER_FILTER !== "全員") msg = "「" + OWNER_FILTER + "」の案件はこのタブにありません（人別フィルター「全員」で全部見られます）。";
+  else if(LOGIC.filtersForTab(TAB).length && OWNER_FILTER !== "全員") msg = "「" + OWNER_FILTER + "」の案件はこのタブにありません（「全員」で全部見られます）。";
   return '<div class="empty">' + esc(msg) + (links ? '<div class="links">' + links + "</div>" : "") + "</div>";
 }
 
@@ -603,7 +615,7 @@ function render(){
     setMeta("全" + ITEMS.length + "件 ／ データベース ／ 更新 " + (fmtTime(LAST_UPDATED) || "—") + " ／ 表示 " + now.toLocaleDateString("ja-JP"));
   }
   const list = filtered();
-  const filterNote = FILTER_TABS.includes(TAB) && OWNER_FILTER !== "全員" ? "（" + OWNER_FILTER + "）" : "";
+  const filterNote = LOGIC.filtersForTab(TAB).length && OWNER_FILTER !== "全員" ? "（" + OWNER_FILTER + "）" : "";
   document.getElementById("count").textContent = TAB_NAMES[TAB] + filterNote + " " + list.length + "件表示";
   const el = document.getElementById("list");
   if(!LOADED){

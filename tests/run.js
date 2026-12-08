@@ -85,9 +85,61 @@ function loadCardHtml(html) {
   return sandbox.cardHtml;
 }
 
+// index.html の renderFilter / filtered をそのまま取り出し、最小のDOMを付けて動かす。
+// 「どのタブでどのボタンが出るか・押したら何件残るか・バッジの数字」を実際のコードで確かめるため。
+function loadFilterUi(html) {
+  function grab(sig) {
+    const start = html.indexOf(sig);
+    assert.ok(start >= 0, "画面に " + sig + " が無い");
+    let depth = 0;
+    for (let i = html.indexOf("{", start); i < html.length; i += 1) {
+      if (html[i] === "{") depth += 1;
+      else if (html[i] === "}") {
+        depth -= 1;
+        if (depth === 0) return html.slice(start, i + 1);
+      }
+    }
+    throw new Error(sig + " の終わりが見つからない");
+  }
+  const src = [grab("function renderFilter()"), grab("function filtered()")].join("\n");
+
+  return function run(items, tab, ownerFilter) {
+    // renderFilter が触るのは #filter（.lab と button[data-filter] の .cnt）と #q だけ
+    const button = (name) => {
+      const b = {
+        dataset: { filter: name }, hidden: false, on: false,
+        cnt: { textContent: "-" },
+        classList: { toggle(cls, val) { if (cls === "on") b.on = !!val; } },
+        querySelector(sel) { return sel === ".cnt" ? b.cnt : null; },
+      };
+      return b;
+    };
+    const buttons = ["全員", "未振り分け", "本人", "むぎ", "きなこ", "パッド"].map(button);
+    const lab = { textContent: "人別：" };
+    const filterEl = {
+      hidden: false, wrapOn: false,
+      classList: { toggle(cls, val) { if (cls === "wrap") filterEl.wrapOn = !!val; } },
+      querySelector: (sel) => (sel === ".lab" ? lab : null),
+      querySelectorAll: (sel) => (sel === "button[data-filter]" ? buttons : []),
+    };
+    const q = { value: "" };
+    const document = { getElementById: (id) => (id === "filter" ? filterEl : id === "q" ? q : null) };
+    const sandbox = {
+      LOGIC: logic, ITEMS: items, TAB: tab, OWNER_FILTER: ownerFilter, document: document,
+      tabOf: (it) => logic.tabOf(it, new Date()),
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src + "\nthis.renderFilter = renderFilter; this.filtered = filtered;", sandbox);
+    sandbox.renderFilter();
+    const list = sandbox.filtered();
+    const badges = {};
+    for (const b of buttons) badges[b.dataset.filter] = { hidden: b.hidden, on: b.on, cnt: b.cnt.textContent };
+    return { list, badges, label: lab.textContent, rowHidden: filterEl.hidden, wrap: filterEl.wrapOn };
+  };
+}
+
 let passed = 0;
 const failures = [];
-
 async function test(name, fn) {
   try {
     await fn();
@@ -1097,6 +1149,56 @@ async function main() {
     assert.strictEqual(logic.filterByOwner(failed, "パッド").length, 1);
   });
 
+  await test("フィルターの選択肢: 毎日応募は未振り分けも選べる（他のタブは従来どおり）", () => {
+    assert.deepStrictEqual(logic.DAILY_FILTERS, ["全員", "未振り分け", "本人", "むぎ", "きなこ", "パッド"]);
+    assert.deepStrictEqual(logic.filtersForTab("daily"), ["全員", "未振り分け", "本人", "むぎ", "きなこ", "パッド"]);
+    assert.deepStrictEqual(logic.filtersForTab("assigned"), ["全員", "本人", "むぎ", "きなこ", "パッド"]);
+    assert.deepStrictEqual(logic.filtersForTab("failed"), ["全員", "本人", "むぎ", "きなこ", "パッド"]);
+    for (const tab of ["unassigned", "done", "skip"]) {
+      assert.deepStrictEqual(logic.filtersForTab(tab), [], tab + " にフィルターを出している");
+    }
+    // 返した配列を書き換えても元の定義は壊れない
+    logic.filtersForTab("daily").push("x");
+    assert.deepStrictEqual(logic.filtersForTab("daily"), logic.DAILY_FILTERS);
+  });
+
+  await test("人別フィルター: 「未振り分け」は担当が空・未振り分け・未定・保留をまとめて返す", () => {
+    const list = [
+      Object.assign({}, baseItem, { no: "1", owner: "" }),
+      Object.assign({}, baseItem, { no: "2", owner: "未振り分け" }),
+      Object.assign({}, baseItem, { no: "3", owner: "未定" }),
+      Object.assign({}, baseItem, { no: "4", owner: "保留" }),
+      Object.assign({}, baseItem, { no: "5", owner: "むぎ" }),
+      Object.assign({}, baseItem, { no: "6", owner: "やらない" }),
+    ];
+    assert.deepStrictEqual(logic.filterByOwner(list, "未振り分け").map((it) => it.no), ["1", "2", "3", "4"]);
+    assert.deepStrictEqual(logic.filterByOwner(list, "むぎ").map((it) => it.no), ["5"]);
+    assert.strictEqual(logic.filterByOwner(list, "全員").length, 6);
+  });
+
+  await test("毎日応募タブ: 未振り分け／むぎ／きなこ／パッドで絞れ、件数も人別に出る", () => {
+    const list = [
+      Object.assign({}, baseItem, { no: "1", owner: "未振り分け", daily: "○" }),
+      Object.assign({}, baseItem, { no: "2", owner: "", daily: "○" }),
+      Object.assign({}, baseItem, { no: "3", owner: "むぎ", daily: "○" }),
+      Object.assign({}, baseItem, { no: "4", owner: "きなこ", daily: "○" }),
+      Object.assign({}, baseItem, { no: "5", owner: "パッド", pad: "1", daily: "○" }),
+      Object.assign({}, baseItem, { no: "6", owner: "本人", daily: "○" }),
+      Object.assign({}, baseItem, { no: "7", owner: "むぎ", daily: "" , status: "応募済（2026/11/19 むぎ代行）" }),   // 毎日応募ではない
+    ];
+    const daily = list.filter((it) => logic.tabOf(it, now) === "daily");
+    assert.deepStrictEqual(daily.map((it) => it.no), ["1", "2", "3", "4", "5", "6"], "毎日応募の振り分けが想定と違う");
+    assert.strictEqual(logic.filterByOwner(daily, "全員").length, 6);
+    assert.deepStrictEqual(logic.filterByOwner(daily, "未振り分け").map((it) => it.no), ["1", "2"]);
+    assert.deepStrictEqual(logic.filterByOwner(daily, "むぎ").map((it) => it.no), ["3"]);
+    assert.deepStrictEqual(logic.filterByOwner(daily, "きなこ").map((it) => it.no), ["4"]);
+    assert.deepStrictEqual(logic.filterByOwner(daily, "パッド").map((it) => it.no), ["5"]);
+    assert.deepStrictEqual(logic.filterByOwner(daily, "本人").map((it) => it.no), ["6"]);
+    // 絞ったあとも並びは締切が近い順のまま
+    const sorted = logic.sortForTab(logic.filterByOwner(daily, "未振り分け"), "daily");
+    assert.deepStrictEqual(sorted.map((it) => it.no), ["1", "2"]);
+  });
+
   await test("並び順: 締切が近い順・期限切れは末尾", () => {
     const list = logic.decorate([
       Object.assign({}, baseItem, { no: "a", deadline: "2026/12/09 17:00" }),
@@ -1186,6 +1288,64 @@ async function main() {
     assert.ok(html.includes("× できなかった"), "×ボタンが無い");
     assert.ok(html.includes("×を解除"), "×を解除ボタンが無い");
     assert.ok(html.includes('src="logic.js"'), "logic.js を読んでいない");
+  });
+
+  await test("画面: 毎日応募タブでも担当（未振り分け・むぎ・きなこ・パッド）で絞り込める", () => {
+    // 「未振り分け」のボタンを追加し、振り分け済み・×タブでは隠す（毎日応募だけ出す）
+    assert.ok(html.includes('data-filter="未振り分け"'), "「未振り分け」のフィルターボタンが無い");
+    assert.ok(html.includes('data-filter="未振り分け" hidden>'), "「未振り分け」が既定で出てしまう（振り分け済み等では隠す）");
+    assert.ok(html.includes('.filter button[hidden]{ display:none; }'), "使わない選択肢を隠すCSSが無い");
+    // タブごとの選択肢（logic.filtersForTab）でフィルター行を描き、毎日応募でも絞り込む
+    assert.ok(html.includes("const choices = LOGIC.filtersForTab(TAB);"), "画面がタブごとの選択肢（filtersForTab）を使っていない");
+    assert.ok(html.includes('if(choices.length) list = LOGIC.filterByOwner(list, choices.indexOf(OWNER_FILTER) >= 0 ? OWNER_FILTER : "全員");'),
+      "毎日応募タブで人別フィルターを掛けていない");
+    assert.ok(html.includes('b.classList.toggle("on", use && who === OWNER_FILTER);'), "選んだボタンの表示（on）がタブごとの選択肢を見ていない");
+    assert.ok(html.includes('TAB === "daily" ? "担当：" : "人別："'), "毎日応募の見出しが「担当：」になっていない");
+  });
+
+  await test("画面（実実行）：毎日応募タブで未振り分け・むぎ・きなこ・パッドを押すとその担当だけ残る", () => {
+    const run = loadFilterUi(html);
+    const mk = (no, owner, extra) => Object.assign({
+      no, name: "x", deadline: "2099/12/31 23:59", status: "未応募", owner, daily: "○", failed: "",
+    }, extra || {});
+    const items = [
+      mk("1", "未振り分け"), mk("2", ""), mk("3", "むぎ"), mk("4", "きなこ"),
+      mk("5", "パッド", { pad: "1" }), mk("6", "本人"),
+      Object.assign(mk("7", "むぎ"), { daily: "" }),   // 毎日応募ではない
+    ];
+    const all = run(items, "daily", "全員");
+    assert.strictEqual(all.rowHidden, false, "毎日応募タブでフィルター行が出ていない");
+    assert.strictEqual(all.label, "担当：", "毎日応募の見出しが「担当：」になっていない");
+    assert.strictEqual(all.wrap, true, "毎日応募のフィルターが6つ全部見えるよう2段に折り返していない");
+    assert.deepStrictEqual(all.list.map((it) => it.no).slice().sort(), ["1", "2", "3", "4", "5", "6"], "毎日応募の全件が想定と違う");
+    assert.deepStrictEqual(["全員", "未振り分け", "本人", "むぎ", "きなこ", "パッド"].map((w) => all.badges[w].hidden),
+      [false, false, false, false, false, false], "毎日応募でボタンが隠れている");
+    assert.strictEqual(all.badges["全員"].cnt, "6");
+    assert.strictEqual(all.badges["未振り分け"].cnt, "2", "未振り分け（空・未振り分け）の件数が違う");
+    assert.strictEqual(all.badges["むぎ"].cnt, "1");
+    assert.strictEqual(all.badges["きなこ"].cnt, "1");
+    assert.strictEqual(all.badges["パッド"].cnt, "1");
+    assert.strictEqual(all.badges["本人"].cnt, "1");
+
+    for (const [who, expect] of [["未振り分け", ["1", "2"]], ["むぎ", ["3"]], ["きなこ", ["4"]], ["パッド", ["5"]], ["本人", ["6"]]]) {
+      const out = run(items, "daily", who);
+      assert.deepStrictEqual(out.list.map((it) => it.no).slice().sort(), expect, who + " で絞れていない");
+      assert.strictEqual(out.badges[who].on, true, who + " のボタンが選択状態でない");
+      assert.strictEqual(out.badges["全員"].on, false, "全員が選択されたままになっている");
+    }
+
+    // 振り分け済みでは「未振り分け」を出さない（従来どおり４人＋全員）
+    const assigned = run(items, "assigned", "全員");
+    assert.strictEqual(assigned.badges["未振り分け"].hidden, true, "振り分け済みに「未振り分け」が出ている");
+    assert.strictEqual(assigned.label, "人別：");
+    assert.strictEqual(assigned.wrap, false, "振り分け済みの見た目（横1列）が変わっている");
+    assert.deepStrictEqual(assigned.list.map((it) => it.no), ["7"]);
+    // 毎日応募で「未振り分け」を選んだままタブを移っても、案件が消えない（全員に戻る）
+    const stale = run(items, "assigned", "未振り分け");
+    assert.deepStrictEqual(stale.list.map((it) => it.no), ["7"], "タブ切替でフィルターが残って案件が消えている");
+    // フィルターを出さないタブは行ごと隠す
+    assert.strictEqual(run(items, "done", "全員").rowHidden, true, "応募済みタブにフィルター行が出ている");
+    assert.strictEqual(run(items, "skip", "全員").rowHidden, true, "やらないタブにフィルター行が出ている");
   });
 
   await test("画面: 担当ボタンにパッドがあり、pad の可否を読んでラベルを付ける", () => {
