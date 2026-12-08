@@ -82,7 +82,8 @@ module.exports = async (req, res) => {
       // 締切切れは読み取りのたびに削除するが、前回の削除から十分たっていなければ
       // 実際には消さずに一覧から外すだけ（書き込み＝rev を減らす。2026-12-09）。
       // ?fresh=1 はキャッシュの猶予を飛ばしてDBから読み直す（書き込み側の確認用）。
-      const fresh = String(query.fresh || '') === '1';
+      // 外部の道具が使う ?t=<時刻> のキャッシュ避けも同じ意味に扱う（従来どおり「いまの内容」を返す）。
+      const fresh = String(query.fresh || '') === '1' || query.t !== undefined;
       const purge = await store.purgeExpired(undefined, { fresh });
       let items = purge.remaining;
       const includeHidden = String(query.include_hidden || '') === '1';

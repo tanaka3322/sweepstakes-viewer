@@ -1144,6 +1144,14 @@ async function main() {
       assert.strictEqual(out.headers.get("x-sweep-cache"), "miss");
     });
 
+    await test("キャッシュ猶予: ?t=<時刻>（従来のキャッシュ避け）も猶予を飛ばす", async () => {
+      await client.get("/api/items?include_hidden=1&fresh=1");            // 猶予の起点
+      await externalWrite(graceNo, { status: "外部から変更C" }, 880003);
+      const out = await client.get("/api/items?include_hidden=1&t=" + Date.now());
+      assert.strictEqual(out.headers.get("x-sweep-cache"), "miss", "?t= で読み直していない");
+      assert.strictEqual(out.json.items.find((it) => it.no === graceNo).status, "外部から変更C");
+    });
+
     // ================= 一括更新（bulk）のまとめ書き込み（2026-12-09） =================
     // 1件ずつ patchItem を呼ぶと、書き込みと sweep:meta（rev）の更新が件数分だけ起き、
     // そのたびに他のインスタンスのキャッシュが捨てられていた。
