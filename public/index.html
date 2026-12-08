@@ -293,17 +293,26 @@ function capVal(it, who){
 }
 
 // ============ 通信 ============
-async function reqAt(base, method, path, body, timeoutMs){
+// 前回の一覧の ETag。次の取得で If-None-Match に付け、変わっていなければ 304（本文なし）で済ませる。
+// これで、変わっていないときの再読み込みが 2.17MB → 1KB未満になる（2026-12-09）。
+let LOAD_ETAG = null;
+
+async function reqAt(base, method, path, body, timeoutMs, extraHeaders){
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs || WRITE_TIMEOUT_MS);
   try{
-    const opt = { method, cache: "no-store", signal: ctl.signal, headers: {} };
+    const opt = { method, cache: "no-store", signal: ctl.signal, headers: Object.assign({}, extraHeaders || {}) };
     opt.headers["x-chat-passcode"] = PASSCODE;
     if(body){
       opt.headers["Content-Type"] = "application/json";
       opt.body = JSON.stringify(body);
     }
     const res = await fetch(base + (path || ""), opt);
+    // 一覧の応答だけが ETag を持つ。次の取得のために覚えておく。
+    const tag = res.headers && typeof res.headers.get === "function" ? res.headers.get("ETag") : null;
+    if(tag) LOAD_ETAG = tag;
+    // 304（変わっていない）は本文が無く、res.ok も false になる。本文を読む前に返す。
+    if(res.status === 304) return { ok: true, notModified: true };
     let json = null;
     try{ json = await res.json(); }catch(e){ json = null; }
     if(!res.ok || !json || json.ok === false){
@@ -318,16 +327,26 @@ async function reqAt(base, method, path, body, timeoutMs){
     throw e;
   }finally{ clearTimeout(timer); }
 }
-function req(method, path, body, timeoutMs){ return reqAt(API, method, path, body, timeoutMs); }
+function req(method, path, body, timeoutMs, headers){ return reqAt(API, method, path, body, timeoutMs, headers); }
 
-async function load(quiet){
+// quiet=false のときは「最新を読み込む」などの操作。fresh=true は猶予を飛ばして最新を見る。
+async function load(quiet, fresh){
   if(!quiet) setMeta("読み込み中…");
   try{
-    const out = await req("GET", "?include_hidden=1&t=" + Date.now(), null, 12000);
-    ITEMS = Array.isArray(out.items) ? out.items : [];
-    LAST_UPDATED = out.updated_at || null;
+    // 変わっていないときは 304 で済ませる（If-None-Match）。?t= のようなキャッシュ避けは使わない。
+    const headers = LOAD_ETAG ? { "If-None-Match": LOAD_ETAG } : {};
+    const out = await req("GET", "?include_hidden=1" + (fresh ? "&fresh=1" : ""), null, 12000, headers);
     LOAD_ERROR = "";
     LOADED = true;
+    if(out && out.notModified){
+      // 中身は変わっていない: 手元の一覧をそのまま使い、描き直すだけ（受信は数百バイト）
+      render();
+      loadCounter(true);
+      if(!quiet) toast("最新です（変更ありません・" + ITEMS.length + "件）");
+      return;
+    }
+    ITEMS = Array.isArray(out.items) ? out.items : [];
+    LAST_UPDATED = out.updated_at || null;
     render();
     loadCounter(true);
     if(!quiet) toast("最新の内容にしました（" + ITEMS.length + "件）");
@@ -343,7 +362,7 @@ async function load(quiet){
 // ============ キリ番カウンター ============
 async function loadCounter(quiet){
   try{
-    const out = await reqAt(COUNTER_API, "GET", "?t=" + Date.now(), null, 12000);
+    const out = await reqAt(COUNTER_API, "GET", "", null, 12000);
     COUNTER = out;
     COUNTER_ERROR = "";
   }catch(e){
@@ -743,7 +762,7 @@ document.getElementById("list").addEventListener("click", e => {
     scrollToList();
     return;
   }
-  if(e.target.closest("button[data-reload]")){ load(false); return; }
+  if(e.target.closest("button[data-reload]")){ load(false, true); return; }
   const b = e.target.closest(".assign button");
   if(!b || b.disabled) return;
   // ×（できなかった）ボタン／×を解除ボタン
@@ -751,9 +770,9 @@ document.getElementById("list").addEventListener("click", e => {
   setOwner(b.dataset.no, b.dataset.owner, TAB === "skip");
 });
 document.getElementById("toast").addEventListener("click", e => {
-  if(e.target.closest("button[data-reload]")) load(false);
+  if(e.target.closest("button[data-reload]")) load(false, true);
 });
-document.getElementById("refresh").addEventListener("click", () => load(false));
+document.getElementById("refresh").addEventListener("click", () => load(false, true));
 document.getElementById("q").addEventListener("input", render);
 
 // 画面の回転・Safariのツールバーの伸縮で画面の高さが変わったら、カードの高さを測り直す

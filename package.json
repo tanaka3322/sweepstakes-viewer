@@ -1,6 +1,6 @@
 {
   "name": "sweepstakes-viewer",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "懸賞_共通応募リストのスマホ専用ビューア（DB版）",
   "engines": {

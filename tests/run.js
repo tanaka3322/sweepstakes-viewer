@@ -217,6 +217,10 @@ async function main() {
       KV_REST_API_URL: "http://127.0.0.1:" + redisPort,
       KV_REST_API_TOKEN: "test-token",
       SWEEP_PASSCODE: PASS,
+      // キャッシュ猶予は短く（猶予切れを確かめられるように）、締切切れの自動削除の間隔は 0（従来どおり
+      // 読み取りのたびに消す）にして、既存の検証をそのまま使う。間隔をあける動きは別のサーバーで確かめる。
+      SWEEP_CACHE_GRACE_MS: "1200",
+      SWEEP_PURGE_MIN_INTERVAL_MS: "0",
     }),
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1076,13 +1080,217 @@ async function main() {
           ["SET", "sweep:meta", JSON.stringify({ updated_at: new Date().toISOString(), rev: 999999 })],
         ]),
       });
+      // 2026-12-09: キャッシュ猶予（テストでは1.2秒）の間は古い内容を返すのが正しい動き。
+      // 猶予を過ぎれば自動で読み直す。
+      await new Promise((r) => setTimeout(r, 1400));
       const out = await client.get("/api/items?include_hidden=1");
       const hit = out.json.items.find((it) => it.no === no);
       assert.strictEqual(hit.status, "外部から変更", "ほかの書き込みが反映されていない（キャッシュが古いまま）");
     });
+
+    // ================= キャッシュ猶予（2026-12-09） =================
+    // 1件の書き込みごとに全インスタンスが全件（2.2MB）を読み直さないよう、DBから読んでから
+    // SWEEP_CACHE_GRACE_MS（テストでは1.2秒）の間は手元の内容を返す。
+    // ・書いた本人のインスタンスは即反映（上の「書き込みのあとの GET」で確認済み）
+    // ・ほかのインスタンスの書き込みは猶予の間だけ見えない（?fresh=1 で飛ばせる）
+    async function externalWrite(no, changes, rev) {
+      const current = await client.get("/api/items/" + encodeURIComponent(no));
+      const changed = Object.assign({}, current.json.item, changes);
+      const meta = JSON.parse(await (async () => {
+        const r = await fetch("http://127.0.0.1:" + redisPort + "/", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(["GET", "sweep:meta"]),
+        });
+        return (await r.json()).result;
+      })());
+      await fetch("http://127.0.0.1:" + redisPort + "/pipeline", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          ["HSET", "sweep:items", no, JSON.stringify(changed)],
+          ["SET", "sweep:meta", JSON.stringify(Object.assign({}, meta, { updated_at: new Date().toISOString(), rev }))],
+        ]),
+      });
+    }
+    const graceNo = warm.json.items[1].no;
+
+    await test("キャッシュ猶予: ほかのインスタンスの書き込み直後は、猶予の間は古い内容を返し全件を読まない", async () => {
+      const out0 = await client.get("/api/items?include_hidden=1&fresh=1");   // 猶予の起点
+      assert.strictEqual(out0.status, 200);
+      await externalWrite(graceNo, { status: "外部から変更A" }, 880001);
+      redis.resetLog();
+      const out = await client.get("/api/items?include_hidden=1");
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.headers.get("x-sweep-cache"), "stale", "猶予が効いていない");
+      const hit = out.json.items.find((it) => it.no === graceNo);
+      assert.notStrictEqual(hit.status, "外部から変更A", "猶予の間なのに新しい内容が返っている");
+      assert.deepStrictEqual(noOfHgetAll(), [], "猶予の間に全件を読み直している: " + JSON.stringify(redis.log));
+    });
+
+    await test("キャッシュ猶予: ?fresh=1 は猶予を飛ばして、DBから読み直した最新を返す", async () => {
+      redis.resetLog();
+      const out = await client.get("/api/items?include_hidden=1&fresh=1");
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(out.headers.get("x-sweep-cache"), "miss", "fresh なのに読み直していない");
+      assert.strictEqual(out.json.items.find((it) => it.no === graceNo).status, "外部から変更A");
+      assert.strictEqual(noOfHgetAll().length, 1, "全件を読む回数が1回でない");
+    });
+
+    await test("キャッシュ猶予: 猶予が過ぎたら、次の読み取りで自動で読み直す", async () => {
+      await externalWrite(graceNo, { status: "外部から変更B" }, 880002);
+      await new Promise((r) => setTimeout(r, 1400));
+      const out = await client.get("/api/items?include_hidden=1");
+      assert.strictEqual(out.json.items.find((it) => it.no === graceNo).status, "外部から変更B");
+      assert.strictEqual(out.headers.get("x-sweep-cache"), "miss");
+    });
+
+    // ================= 一括更新（bulk）のまとめ書き込み（2026-12-09） =================
+    // 1件ずつ patchItem を呼ぶと、書き込みと sweep:meta（rev）の更新が件数分だけ起き、
+    // そのたびに他のインスタンスのキャッシュが捨てられていた。
+    await test("bulk: まとめて更新しても sweep:meta の更新（rev）は1回だけ・全件も読まない", async () => {
+      const nowList = (await client.get("/api/items?include_hidden=1&fresh=1")).json.items;
+      const targets = nowList.slice(0, 12);
+      assert.ok(targets.length >= 8, "対象が足りない");
+      redis.resetLog();
+      const out = await client.post("/api/items/bulk", {
+        updates: targets.map((it) => ({ no: it.no, failed_reason: "" })),
+        by: "bulk-batch-test",
+      });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.updated, targets.length, JSON.stringify(out.json.failed));
+      assert.strictEqual(out.json.failed.length, 0);
+      const metaSets = redis.log.filter((c) => c[0] === "SET" && c[1] === "sweep:meta");
+      assert.strictEqual(metaSets.length, 1, "sweep:meta を " + metaSets.length + "回書いている（1回でよい）");
+      const hset = redis.log.filter((c) => c[0] === "HSET" && c[1] === "sweep:items");
+      assert.strictEqual(hset.length, 1, "HSET が " + hset.length + "回に分かれている");
+      assert.strictEqual(hset[0].length, 2 + targets.length * 2, "HSET に全件が入っていない");
+      const metaGets = redis.log.filter((c) => c[0] === "GET" && c[1] === "sweep:meta");
+      assert.ok(metaGets.length <= 2, "sweep:meta を " + metaGets.length + "回読んでいる");
+      assert.deepStrictEqual(redis.log.filter((c) => c[0] === "HGETALL"), [], "全件（HGETALL）を読んでいる");
+    });
+
+    await test("bulk: 同じNoが2回出てきたら順に重ねる（1件ずつ更新したときと同じ結果）", async () => {
+      const nowList = (await client.get("/api/items?include_hidden=1&fresh=1")).json.items;
+      const target = nowList.find((it) => String(it.status || "").trim().startsWith("応募済") === false) || nowList[0];
+      const out = await client.post("/api/items/bulk", {
+        updates: [
+          { no: target.no, status: "未応募", failed_reason: "一括の1回目" },
+          { no: target.no, owner: "むぎ" },
+        ],
+        by: "bulk-batch-test",
+      });
+      assert.strictEqual(out.json.updated, 2, JSON.stringify(out.json.failed));
+      assert.strictEqual(out.json.items.length, 2);
+      assert.strictEqual(out.json.items[1].owner, "むぎ");
+      assert.strictEqual(out.json.items[1].failed_reason, "一括の1回目", "前の更新が消えている");
+      const got = await client.get("/api/items/" + encodeURIComponent(target.no));
+      assert.strictEqual(got.json.item.owner, "むぎ");
+      assert.strictEqual(got.json.item.failed_reason, "一括の1回目");
+      assert.strictEqual(got.json.item.status, "未応募");
+      await client.post("/api/items/bulk", { updates: [{ no: target.no, failed_reason: "" }], by: "bulk-batch-test" });
+    });
+
+    await test("bulk: まとめて「応募済」にすると今日の応募数が件数分増える", async () => {
+      const before = (await client.get("/api/counter")).json.today.count;
+      const nowList = (await client.get("/api/items?include_hidden=1&fresh=1")).json.items;
+      const targets = nowList
+        .filter((it) => !String(it.status || "").trim().startsWith("応募済") && String(it.failed || "") !== "×")
+        .slice(0, 3);
+      assert.strictEqual(targets.length, 3, "対象が足りない");
+      const out = await client.post("/api/items/bulk", {
+        updates: targets.map((it) => ({ no: it.no, status: "応募済（一括テスト）" })),
+        by: "bulk-batch-test",
+      });
+      assert.strictEqual(out.json.updated, 3, JSON.stringify(out.json.failed));
+      const after = (await client.get("/api/counter")).json.today.count;
+      assert.strictEqual(after, before + 3, "今日の応募数が " + (after - before) + "件しか増えていない");
+      const back = await client.post("/api/items/bulk", {
+        updates: targets.map((it) => ({ no: it.no, status: "未応募" })), by: "bulk-batch-test",
+      });
+      assert.strictEqual(back.json.updated, 3);
+      assert.strictEqual((await client.get("/api/counter")).json.today.count, before, "戻したのに数が戻らない");
+    });
   } finally {
     child.kill();
     await redis.close();
+  }
+
+  // ================= 締切切れ削除の頻度抑制（2026-12-09） =================
+  // 削除の間隔を大きくしたサーバーで、「読み取りのたびに rev を進めない」ことを確かめる。
+  // （上のサーバーは SWEEP_PURGE_MIN_INTERVAL_MS=0 で、従来どおり読み取りのたびに消す）
+  const redis2 = createFakeRedis();
+  const redisPort2 = await redis2.listen();
+  const appPort2 = 3298;
+  const child2 = spawn(process.execPath, ["server.js"], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, {
+      PORT: String(appPort2),
+      KV_REST_API_URL: "http://127.0.0.1:" + redisPort2,
+      KV_REST_API_TOKEN: "test-token",
+      SWEEP_PASSCODE: PASS,
+      SWEEP_CACHE_GRACE_MS: "0",
+      SWEEP_PURGE_MIN_INTERVAL_MS: String(6 * 60 * 60 * 1000),
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const base2 = "http://127.0.0.1:" + appPort2;
+  try {
+    await waitForServer(child2, base2);
+    const c2 = makeClient(base2);
+    const nowMs2 = Date.now();
+    const past2 = jstDate(nowMs2 - 40 * 86400000);
+    const future2 = jstDate(nowMs2 + 40 * 86400000);
+    const seed2 = [
+      { no: "1", name: "残る1", deadline: future2, status: "未応募" },
+      { no: "2", name: "残る2", deadline: future2, status: "未応募" },
+      { no: "3", name: "期限切れ1", deadline: past2, status: "未応募" },
+    ];
+    await c2.post("/api/items", { items: seed2, mode: "replace", by: "test" });
+
+    const first2 = await c2.get("/api/items?include_hidden=1");
+    await test("削除の頻度: 最初の読み取りでは締切切れを1件消す", () => {
+      assert.strictEqual(first2.json.purged.count, 1, JSON.stringify(first2.json.purged));
+      assert.deepStrictEqual(first2.json.purged.items.map((p) => p.no), ["3"]);
+      assert.strictEqual(first2.json.count, 2);
+    });
+
+    // 期限切れを直接1件足す（投入（importItems）は削除しない）
+    await c2.post("/api/items", { items: [{ no: "4", name: "期限切れ2", deadline: past2 }], mode: "merge", by: "test" });
+    const before2 = await c2.get("/api/items?health=1");
+    redis2.resetLog();
+    const second2 = await c2.get("/api/items?include_hidden=1");
+    await test("削除の頻度: 前回から間が空いていなければ消さず、rev も進めない（一覧からは外す）", async () => {
+      assert.strictEqual(second2.status, 200);
+      assert.strictEqual(second2.json.purged.count, 0, "間隔を無視して消している");
+      assert.strictEqual(second2.json.count, 2, "期限切れが一覧に残っている");
+      assert.ok(!second2.json.items.some((it) => it.no === "4"), "期限切れが一覧に出ている");
+      await new Promise((r) => setTimeout(r, 50));
+      const after2 = await c2.get("/api/items?health=1");
+      assert.strictEqual(after2.json.version, before2.json.version, "読み取りで rev が進んでいる");
+      assert.ok(!redis2.log.some((c) => c[0] === "HDEL" && c[1] === "sweep:items"), "HDEL を出している: " + JSON.stringify(redis2.log));
+    });
+
+    await test("削除の頻度: ?fresh=1（キャッシュ読み直し）でも勝手に消さない", async () => {
+      const out = await c2.get("/api/items?include_hidden=1&fresh=1");
+      assert.strictEqual(out.json.purged.count, 0, "fresh で消している");
+      assert.ok(!out.json.items.some((it) => it.no === "4"));
+    });
+
+    await test("削除の頻度: 追加（POST）の直前だけは間隔を待たずに消す（重複で追加できない状態を作らない）", async () => {
+      redis2.resetLog();
+      const made = await c2.post("/api/items", {
+        item: { name: "追加テスト", deadline: future2, status: "未応募" }, by: "test",
+      });
+      assert.strictEqual(made.status, 201, JSON.stringify(made.json));
+      const hdel = redis2.log.find((c) => c[0] === "HDEL" && c[1] === "sweep:items");
+      assert.ok(hdel, "追加の直前に締切切れを消していない");
+      assert.ok(hdel.slice(2).includes("4"), "期限切れのNoが HDEL に入っていない");
+      const got = await c2.get("/api/items/4");
+      assert.strictEqual(got.status, 404, "期限切れがDBに残っている");
+    });
+  } finally {
+    child2.kill();
+    await redis2.close();
   }
 
   // ================= 画面ロジック（優先順位・人別フィルター） =================
@@ -1813,6 +2021,126 @@ async function main() {
       assert.strictEqual(deadline.parseDeadlineMs(s), null);
       assert.strictEqual(logic.parseDeadline(s), null);
     }
+  });
+
+  // ================= 画面の ETag / 304（2026-12-09） =================
+  // 画面の load() をそのまま取り出し、fetch を差し替えて確かめる。
+  // ・毎回 ?t=<時刻> を付けて 2.17MB を取り直さない
+  // ・前回の ETag を If-None-Match で送る
+  // ・304（本文なし）のときは手元の一覧をそのまま使う（消さない）
+  // ・「最新を読み込む」は fresh=1 で猶予を飛ばす
+  function loadUiHarness(html) {
+    function grab(sig) {
+      const start = html.indexOf(sig);
+      assert.ok(start >= 0, "画面に " + sig + " が無い");
+      let depth = 0;
+      for (let i = html.indexOf("{", start); i < html.length; i += 1) {
+        if (html[i] === "{") depth += 1;
+        else if (html[i] === "}") {
+          depth -= 1;
+          if (depth === 0) return html.slice(start, i + 1);
+        }
+      }
+      throw new Error(sig + " の終わりが見つからない");
+    }
+    const src = [
+      grab("async function reqAt("),
+      grab("function req("),
+      grab("async function load("),
+    ].join("\n");
+    const sandbox = {
+      API: "/api/items",
+      WRITE_TIMEOUT_MS: 10000,
+      PASSCODE: "test-pass",
+      LOAD_ETAG: null,
+      ITEMS: [],
+      LOADED: false,
+      LOAD_ERROR: "",
+      LAST_UPDATED: null,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      calls: [],
+      responses: [],
+      toasts: [],
+      setMeta() {},
+      render() {},
+      loadCounter() {},
+      toast(msg, isErr) { sandbox.toasts.push({ msg, isErr }); },
+    };
+    sandbox.fetch = async (url, opt) => {
+      sandbox.calls.push({ url, opt, headers: Object.assign({}, (opt && opt.headers) || {}) });
+      const r = sandbox.responses.shift();
+      if (!r) throw new Error("想定外の fetch: " + url);
+      return {
+        status: r.status,
+        ok: r.status >= 200 && r.status < 300,
+        headers: { get: (k) => (String(k).toLowerCase() === "etag" ? (r.etag || null) : null) },
+        json: async () => {
+          if (r.body === undefined) throw new Error("本文なし");
+          return r.body;
+        },
+      };
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox);
+    return sandbox;
+  }
+  const htmlUi = fs.readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+
+  await test("画面: 一覧の取得に ?t=<時刻> を付けず、ETag を If-None-Match で送る", async () => {
+    const ui = loadUiHarness(htmlUi);
+    ui.responses.push({
+      status: 200, etag: '"etag-1"',
+      body: { ok: true, items: [{ no: "1", name: "A" }], updated_at: "2026-12-09T00:00:00.000Z" },
+    });
+    await vm.runInContext("load(true)", ui);
+    assert.strictEqual(ui.calls.length, 1, "fetch の回数が違う");
+    assert.ok(ui.calls[0].url.indexOf("include_hidden=1") >= 0, "一覧の条件が違う: " + ui.calls[0].url);
+    assert.ok(ui.calls[0].url.indexOf("t=") < 0, "?t= を付けている: " + ui.calls[0].url);
+    assert.ok(!("If-None-Match" in ui.calls[0].headers), "初回から If-None-Match を送っている");
+    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"', "ETag を覚えていない");
+    assert.strictEqual(ui.ITEMS.length, 1);
+    assert.strictEqual(ui.ITEMS[0].name, "A");
+    assert.strictEqual(ui.LOAD_ERROR, "");
+
+    // 2回目: 304（本文なし）→ 手元の一覧をそのまま使い、本文を読まない
+    ui.responses.push({ status: 304, etag: '"etag-1"' });
+    await vm.runInContext("load(true)", ui);
+    assert.strictEqual(ui.calls[1].headers["If-None-Match"], '"etag-1"', "If-None-Match を送っていない");
+    assert.strictEqual(ui.ITEMS.length, 1, "304 で一覧が消えた");
+    assert.strictEqual(ui.ITEMS[0].name, "A");
+    assert.strictEqual(ui.LOAD_ERROR, "");
+    assert.strictEqual(ui.LOAD_ETAG, '"etag-1"');
+  });
+
+  await test("画面: 「最新を読み込む」は fresh=1 で猶予を飛ばし、変更なしならその旨を出す", async () => {
+    const ui = loadUiHarness(htmlUi);
+    ui.responses.push({ status: 200, etag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    await vm.runInContext("load(true)", ui);
+    // 変更なし（304）でも fresh=1 が付く（キャッシュの猶予を飛ばしてDBを見る）
+    ui.responses.push({ status: 304, etag: '"etag-1"' });
+    await vm.runInContext("load(false, true)", ui);
+    assert.ok(ui.calls[1].url.indexOf("fresh=1") >= 0, "fresh=1 が付いていない: " + ui.calls[1].url);
+    assert.strictEqual(ui.calls[1].headers["If-None-Match"], '"etag-1"');
+    assert.strictEqual(ui.ITEMS.length, 1, "304 で一覧が消えた");
+    assert.ok(ui.toasts.some((t) => !t.isErr && String(t.msg).indexOf("変更ありません") >= 0),
+      "変更なしの案内が出ていない: " + JSON.stringify(ui.toasts));
+    assert.ok(!ui.toasts.some((t) => t.isErr), "エラー表示になっている");
+  });
+
+  await test("画面: 新しい本文が返ったら置き換え、ETag もそれに合わせる", async () => {
+    const ui = loadUiHarness(htmlUi);
+    ui.responses.push({ status: 200, etag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    await vm.runInContext("load(true)", ui);
+    ui.responses.push({
+      status: 200, etag: '"etag-2"',
+      body: { ok: true, items: [{ no: "1", name: "B" }, { no: "2", name: "C" }], updated_at: "2026-12-09T01:00:00.000Z" },
+    });
+    await vm.runInContext("load(true)", ui);
+    assert.strictEqual(ui.ITEMS.length, 2);
+    assert.strictEqual(ui.ITEMS[0].name, "B");
+    assert.strictEqual(ui.LOAD_ETAG, '"etag-2"', "ETag を新しい応答の値にしていない");
   });
 
   console.log("");

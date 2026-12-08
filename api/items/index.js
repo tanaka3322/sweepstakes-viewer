@@ -7,7 +7,7 @@ const store = require('../../lib/store');
 const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
 
 // 画面・外部連携の動作確認用の版（package.json の version と揃える）
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 // 本番でどのコミットが動いているか（Vercel が入れる環境変数。ローカルでは null）
 const APP_COMMIT = String(process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || null;
 
@@ -79,9 +79,11 @@ module.exports = async (req, res) => {
     }
 
     if (method === 'GET') {
-      // 読み取りのたびに締切切れを Redis から完全削除する（期限切れ0件なら書き込みなし）
-      // 全件の読み込みはキャッシュが古いときだけ。purge が今回読んだ meta をそのまま使う。
-      const purge = await store.purgeExpired();
+      // 締切切れは読み取りのたびに削除するが、前回の削除から十分たっていなければ
+      // 実際には消さずに一覧から外すだけ（書き込み＝rev を減らす。2026-12-09）。
+      // ?fresh=1 はキャッシュの猶予を飛ばしてDBから読み直す（書き込み側の確認用）。
+      const fresh = String(query.fresh || '') === '1';
+      const purge = await store.purgeExpired(undefined, { fresh });
       let items = purge.remaining;
       const includeHidden = String(query.include_hidden || '') === '1';
       if (!includeHidden) {
@@ -100,7 +102,10 @@ module.exports = async (req, res) => {
         'hidden=' + (includeHidden ? '1' : '0'),
         'failed=' + (onlyFailed ? '1' : '0'),
       ].join('&');
-      const etag = etagOf(stamp + '|' + cond + '|' + purge.purged.map((p) => String(p.no)).sort().join(','));
+      const etag = etagOf(stamp + '|' + cond + '|' + purge.purged.map((p) => String(p.no)).sort().join(',')
+        + '|x=' + (purge.excluded || []).slice().sort().join(','));
+      // 計測用：HIT（版が同じ）／STALE（猶予で手元の内容）／MISS（全件を読み直した）
+      res.setHeader('X-Sweep-Cache', store.lastCacheState());
       if (ifNoneMatchHit(req, etag)) return sendNotModified(res, etag);
       res.setHeader('ETag', etag);
       res.setHeader('X-Sweep-ETag', etag);
