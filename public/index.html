@@ -308,12 +308,9 @@ async function reqAt(base, method, path, body, timeoutMs, extraHeaders){
       opt.body = JSON.stringify(body);
     }
     const res = await fetch(base + (path || ""), opt);
-    // 一覧の応答だけが ETag を持つ。次の取得のために覚えておく。
-    // Vercel の圧縮が入ると ETag は CDN の値に置き換わるので、自前の値（X-Sweep-ETag）を優先する。
-    const tag = res.headers && typeof res.headers.get === "function"
-      ? (res.headers.get("X-Sweep-ETag") || res.headers.get("ETag")) : null;
-    if(tag) LOAD_ETAG = tag;
     // 304（変わっていない）は本文が無く、res.ok も false になる。本文を読む前に返す。
+    // ETag はここでは覚えない（/api/counter など他の応答の ETag で上書きされてしまうため）。
+    // 一覧の ETag は load() が応答の本文に入っている out.etag から取る。
     if(res.status === 304) return { ok: true, notModified: true };
     let json = null;
     try{ json = await res.json(); }catch(e){ json = null; }
@@ -350,7 +347,7 @@ async function load(quiet, fresh){
     }
     ITEMS = Array.isArray(out.items) ? out.items : [];
     LAST_UPDATED = out.updated_at || null;
-    // 本文に入っている ETag を優先する（応答ヘッダーは CDN に置き換えられることがある）
+    // 本文に入っている ETag を次の取得（If-None-Match）に使う（応答ヘッダーは CDN に置き換えられることがある）
     if(out && typeof out.etag === "string" && out.etag) LOAD_ETAG = out.etag;
     render();
     loadCounter(true);
