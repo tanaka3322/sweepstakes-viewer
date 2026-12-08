@@ -2147,7 +2147,7 @@ async function main() {
 
   await test("画面: 「最新を読み込む」は fresh=1 で猶予を飛ばし、変更なしならその旨を出す", async () => {
     const ui = loadUiHarness(htmlUi);
-    ui.responses.push({ status: 200, xetag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    ui.responses.push({ status: 200, body: { ok: true, etag: '"etag-1"', items: [{ no: "1", name: "A" }] } });
     await vm.runInContext("load(true)", ui);
     // 変更なし（304）でも fresh=1 が付く（キャッシュの猶予を飛ばしてDBを見る）
     ui.responses.push({ status: 304, xetag: '"etag-1"' });
@@ -2160,18 +2160,28 @@ async function main() {
     assert.ok(!ui.toasts.some((t) => t.isErr), "エラー表示になっている");
   });
 
-  await test("画面: 新しい本文が返ったら置き換え、ETag もそれに合わせる", async () => {
-    const ui = loadUiHarness(htmlUi);
-    ui.responses.push({ status: 200, xetag: '"etag-1"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+  await test("画面: 新しい本文が返ったら置き換え、ETag もそれに合わせる", async () => {    const ui = loadUiHarness(htmlUi);
+    ui.responses.push({ status: 200, body: { ok: true, etag: '"etag-1"', items: [{ no: "1", name: "A" }] } });
     await vm.runInContext("load(true)", ui);
     ui.responses.push({
-      status: 200, xetag: '"etag-2"',
-      body: { ok: true, items: [{ no: "1", name: "B" }, { no: "2", name: "C" }], updated_at: "2026-12-09T01:00:00.000Z" },
+      status: 200,
+      body: { ok: true, etag: '"etag-2"', items: [{ no: "1", name: "B" }, { no: "2", name: "C" }], updated_at: "2026-12-09T01:00:00.000Z" },
     });
     await vm.runInContext("load(true)", ui);
     assert.strictEqual(ui.ITEMS.length, 2);
     assert.strictEqual(ui.ITEMS[0].name, "B");
     assert.strictEqual(ui.LOAD_ETAG, '"etag-2"', "ETag を新しい応答の値にしていない");
+  });
+
+  await test("画面: 応答ヘッダーのETag（CDNの値や他のAPIの値）は使わず、本文の etag だけを使う", async () => {
+    const ui = loadUiHarness(htmlUi);
+    // 本文に etag が無い（古い版など）→ ヘッダーの ETag は使わない（/api/counter の ETag で上書きされないように）
+    ui.responses.push({ status: 200, etag: 'W/"cdn-only"', body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    await vm.runInContext("load(true)", ui);
+    assert.strictEqual(ui.LOAD_ETAG, null, "ヘッダーのETagを覚えてしまっている");
+    ui.responses.push({ status: 200, body: { ok: true, items: [{ no: "1", name: "A" }] } });
+    await vm.runInContext("load(true)", ui);
+    assert.ok(!("If-None-Match" in ui.calls[1].headers), "値が無いのに If-None-Match を送っている");
   });
 
   console.log("");
