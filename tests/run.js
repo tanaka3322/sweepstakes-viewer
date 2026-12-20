@@ -258,13 +258,18 @@ async function main() {
       assert.ok(initial.json.items.every((it) => it.failed === ""), "failed が '' でない項目がある");
     // pad は後から追加した項目。既存データに無くても '' として返り、エラーにならない
     assert.ok(initial.json.items.every((it) => it.pad === ""), "pad が '' でない項目がある");
-      const no1 = initial.json.items.find((it) => it.no === "1");
-      assert.strictEqual(no1.name, "ピルクル エイジングライフ-トリプル- 8本入り");
-      assert.strictEqual(no1.owner, "むぎ");
+      // seed の締切は固定日付なので、時間が経つと消える。期限内に残っている先頭の案件で中身を確かめる。
+      const aliveSeed = seedAlive[0];
+      if (aliveSeed) {
+        const same = initial.json.items.find((it) => it.no === aliveSeed.no);
+        assert.ok(same, "期限内の seed No." + aliveSeed.no + " が残っていない");
+        assert.strictEqual(same.name, aliveSeed.name);
+        assert.strictEqual(same.owner, aliveSeed.owner);
+      }
     });
 
   // --- まとめ投入（移行・復旧）で登録者・日時のメタ情報を落とさない ---
-  const keep = initial.json.items.find((it) => it.no === "1");
+  const keep = initial.json.items.find((it) => it.no === "1") || initial.json.items[0];
   const keepNo = String(keep.no);
 
   await test("まとめ投入（merge）は created_by / created_at / updated_by / updated_at をそのまま残す", async () => {
@@ -327,9 +332,11 @@ async function main() {
     });
 
     await test("API: ?q= は名前・主催の部分一致も今までどおり", async () => {
-      const named = await client.get("/api/items?include_hidden=1&q=" + encodeURIComponent("ピルクル"));
+      const namedSeed = seedAlive.find((it) => it && it.name && String(it.name).length >= 4) || seedAlive[0];
+      const needle = namedSeed ? String(namedSeed.name).slice(0, 4) : "ピルクル";
+      const named = await client.get("/api/items?include_hidden=1&q=" + encodeURIComponent(needle));
       assert.ok(named.json.count >= 1, "名前の検索が効かない");
-      assert.ok(named.json.items.some((it) => it.no === "1"));
+      if (namedSeed) assert.ok(named.json.items.some((it) => it.no === namedSeed.no), "検索した期限内の案件が返らない");
       const none = await client.get("/api/items?include_hidden=1&q=999999");
       assert.strictEqual(none.json.count, 0, "存在しない No が0件にならない");
     });
@@ -1314,6 +1321,468 @@ async function main() {
     child2.kill();
     await redis2.close();
   }
+
+  // ================= アイコンバッジ（未振り分け件数）・Web Push（2026-12-20） =================
+  const badgeLib = require("../lib/badge");
+  const htmlPush = fs.readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  const os = require("os");
+
+  await test("バッジ判定: サーバーの振り分けは画面の logic.tabOf と一致する", () => {
+    const nowD = new Date(2026, 11, 20, 12, 0, 0);   // 2026-12-20 12:00（JSTの壁時計）
+    const samples = [
+      { owner: "", deadline: "2026/12/31" },
+      { owner: "未振り分け", deadline: "要確認" },
+      { owner: "未定", deadline: "随時" },
+      { owner: "保留", deadline: "2026/12/31" },
+      { owner: "-", deadline: "2026/12/31" },
+      { owner: "—", deadline: "2026/12/31" },
+      { owner: "むぎ", deadline: "2026/12/31" },
+      { owner: "", deadline: "2026/12/20" },                 // 今日締切
+      { owner: "", deadline: "2026/12/19" },                 // 昨日切れ（期限切れ）
+      { owner: "", deadline: "2026/12/31", daily: "○" },      // 毎日応募（未来）→ daily
+      { owner: "", deadline: "2026/12/20", daily: "◯" },      // 毎日応募（今日）→ daily
+      { owner: "", deadline: "2026/12/19", daily: "○" },      // 毎日応募（切れた）→ 未振り分け扱い（一覧には出ない）
+      { owner: "", deadline: "要確認", daily: "○" },          // 毎日応募（締切読めない）→ daily
+      { owner: "", deadline: "2026/12/31", failed: "×" },     // failed
+      { owner: "やらない", deadline: "2026/12/31" },          // skip
+      { owner: "応募しない", deadline: "2026/12/31" },         // skip
+      { owner: "", deadline: "2026/12/31", status: "応募済（2026/12/20）" },  // 担当なし＋応募済 → 画面では未振り分け
+      { owner: "むぎ", deadline: "2026/12/31", status: "応募済（2026/12/20）" },
+      { owner: "", deadline: "2026/02/30" },                 // 存在しない日付（画面は3/2に繰り上げる）
+    ];
+    for (const it of samples) {
+      const label = JSON.stringify(it);
+      assert.strictEqual(badgeLib.tabOf(it, nowD.getTime()), logic.tabOf(it, nowD), label + " の判定が画面と違う");
+    }
+    // 件数は期限切れを除く（一覧に出るものと同じ）
+    const counted = samples.concat([{ owner: "", deadline: "2026/12/19" }]);
+    const expect = counted.filter((it) => !deadline.isExpired(it.deadline, nowD.getTime()) && logic.tabOf(it, nowD) === "unassigned").length;
+    assert.strictEqual(badgeLib.countUnassigned(counted, nowD.getTime()), expect);
+  });
+
+  await test("バッジ判定: 日付の変わり目（JST）で毎日応募→未振り分けが切り替わる", () => {
+    const it = { owner: "", deadline: "2026/12/20", daily: "○" };
+    // 2026/12/20 23:59:59.999 JST までは毎日応募
+    assert.strictEqual(badgeLib.tabOf(it, Date.UTC(2026, 11, 20, 14, 59, 59, 999) + 1 - 1), "daily");
+    // 2026/12/21 00:00:00 JST からは締切切れ（一覧から外れる）
+    assert.strictEqual(badgeLib.tabOf(it, Date.UTC(2026, 11, 20, 15, 0, 0, 0)), "unassigned");
+    assert.strictEqual(badgeLib.countUnassigned([it], Date.UTC(2026, 11, 20, 15, 0, 0, 0)), 0);
+  });
+
+  const captureFile = path.join(os.tmpdir(), "sweep-push-capture-" + process.pid + ".jsonl");
+  const resetCapture = () => { try { fs.rmSync(captureFile, { force: true }); } catch (e) { /* ignore */ } };
+  const readCapture = () => {
+    if (!fs.existsSync(captureFile)) return [];
+    return fs.readFileSync(captureFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  };
+  const pushEnv = {
+    SWEEP_PASSCODE: PASS,
+    SWEEP_CACHE_GRACE_MS: "0",
+    SWEEP_PURGE_MIN_INTERVAL_MS: "0",
+    VAPID_PUBLIC_KEY: "test-vapid-public-key",
+    VAPID_PRIVATE_KEY: "test-vapid-private-key",
+    VAPID_SUBJECT: "mailto:test@example.com",
+    SWEEP_PUSH_CAPTURE_FILE: captureFile,
+  };
+  async function callPush(baseUrl, method, p, body, extraHeaders) {
+    const opt = { method, headers: Object.assign({ "x-chat-passcode": PASS }, extraHeaders || {}) };
+    if (body !== undefined) {
+      opt.headers["Content-Type"] = "application/json";
+      opt.body = JSON.stringify(body);
+    }
+    const res = await fetch(baseUrl + p, opt);
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
+    return { status: res.status, json };
+  }
+
+  resetCapture();
+  const redis3 = createFakeRedis();
+  const redisPort3 = await redis3.listen();
+  const appPort3 = 3297;
+  const spawnPushServer = () => spawn(process.execPath, [path.join(__dirname, "push-server.js")], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, pushEnv, {
+      PORT: String(appPort3),
+      KV_REST_API_URL: "http://127.0.0.1:" + redisPort3,
+      KV_REST_API_TOKEN: "test-token",
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const base3 = "http://127.0.0.1:" + appPort3;
+  let child3 = spawnPushServer();
+  try {
+    await waitForServer(child3, base3);
+    const future3 = jstDate(Date.now() + 40 * 86400000);
+    const seed3 = [
+      { no: "1", name: "未振り分け1", deadline: future3, status: "未応募", owner: "" },
+      { no: "2", name: "未振り分け2", deadline: future3, status: "未応募", owner: "未振り分け" },
+      { no: "3", name: "担当あり", deadline: future3, status: "未応募", owner: "むぎ" },
+      { no: "4", name: "毎日応募（担当なし）", deadline: future3, status: "未応募", owner: "", daily: "○" },
+      { no: "5", name: "できなかった（担当なし）", deadline: future3, status: "未応募", owner: "", failed: "×" },
+      { no: "6", name: "やらない", deadline: future3, status: "未応募", owner: "やらない" },
+      { no: "7", name: "締切読めない未振り分け", deadline: "要確認", status: "未応募", owner: "未振り分け" },
+      { no: "8", name: "応募済みだが担当なし", deadline: future3, status: "応募済（2026/12/20 むぎ代行）", owner: "" },
+      { no: "9", name: "毎日応募（未振り分け）", deadline: future3, status: "未応募", owner: "未振り分け", daily: "○" },
+    ];
+    await callPush(base3, "POST", "/api/items", { items: seed3, mode: "replace", by: "test" });
+    assert.deepStrictEqual(readCapture(), [], "投入しただけで通知が飛んでいる");
+
+    const key3 = await callPush(base3, "GET", "/api/push/key");
+    await test("通知設定: GET /api/push/key が公開鍵・設定済み・現在の未振り分け件数を返す", () => {
+      assert.strictEqual(key3.status, 200, JSON.stringify(key3.json));
+      assert.strictEqual(key3.json.ok, true);
+      assert.strictEqual(key3.json.configured, true);
+      assert.strictEqual(key3.json.publicKey, "test-vapid-public-key");
+      assert.strictEqual(key3.json.count, 4, "未振り分けは4件のはず（1・2・7・8）");
+      assert.strictEqual(key3.json.subscribers, 0);
+      assert.strictEqual(key3.json.notified, 4, "最初は今の件数を基準にする（通知しない）");
+      assert.ok(!("privateKey" in key3.json), "秘密鍵を返している");
+    });
+
+    await test("通知設定: /api/push/key は合言葉が必要（401）", async () => {
+      const res = await fetch(base3 + "/api/push/key");
+      assert.strictEqual(res.status, 401);
+    });
+
+    const list3 = await callPush(base3, "GET", "/api/push/key", undefined);
+    const items3 = await callPush(base3, "GET", "/api/items?include_hidden=1");
+    await test("バッジの数字: APIの未振り分け件数は画面の「未振り分け」タブの数と完全に一致する", () => {
+      const nowLocal = new Date();
+      const clientCount = (items3.json.items || []).filter((it) => logic.tabOf(it, nowLocal) === "unassigned").length;
+      assert.strictEqual(list3.json.count, clientCount, "API " + list3.json.count + "件 / 画面 " + clientCount + "件");
+      assert.strictEqual(clientCount, 4);
+    });
+
+    await test("通知設定: 軽量化（key の取得で HGETALL を出さない）", async () => {
+      redis3.resetLog();
+      const out = await callPush(base3, "GET", "/api/push/key");
+      assert.strictEqual(out.status, 200);
+      assert.deepStrictEqual(redis3.log.filter((c) => c[0] === "HGETALL"), [], "HGETALL を読んでいる: " + JSON.stringify(redis3.log));
+    });
+
+    await test("通知設定: 不正な購読は 400 bad_subscription、合言葉なしも 401", async () => {
+      const bad = await callPush(base3, "POST", "/api/push/subscribe", { subscription: { endpoint: "http://example.com/x", keys: { p256dh: "a", auth: "b" } } });
+      assert.strictEqual(bad.status, 400);
+      assert.strictEqual(bad.json.error, "bad_subscription");
+      const noKeys = await callPush(base3, "POST", "/api/push/subscribe", { subscription: { endpoint: "https://example.com/x" } });
+      assert.strictEqual(noKeys.status, 400);
+      const res = await fetch(base3 + "/api/push/subscribe", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscription: { endpoint: "https://example.com/x", keys: { p256dh: "a", auth: "b" } } }),
+      });
+      assert.strictEqual(res.status, 401);
+    });
+
+    const sub1 = { endpoint: "https://push.example/sub1", keys: { p256dh: "p256dh-1", auth: "auth-1" }, expirationTime: null };
+    const versionBeforeSub = (await callPush(base3, "GET", "/api/items?health=1")).json.version;
+    redis3.resetLog();
+    const subRes = await callPush(base3, "POST", "/api/push/subscribe", { subscription: sub1, count: 4, by: "テスト" });
+    await test("購読登録: 専用キーに保存し、sweep:meta（キャッシュの版）を進めない・HGETALL も読まない", async () => {
+      assert.strictEqual(subRes.status, 200, JSON.stringify(subRes.json));
+      assert.strictEqual(subRes.json.subscribed, true);
+      assert.strictEqual(subRes.json.subscribers, 1);
+      assert.deepStrictEqual(redis3.log.filter((c) => c[0] === "HGETALL"), [], "HGETALL を読んでいる");
+      assert.ok(redis3.log.some((c) => c[0] === "SET" && c[1] === "sweep:push_subs"), "購読が専用キーに保存されていない");
+      assert.ok(!redis3.log.some((c) => c[0] === "SET" && c[1] === "sweep:meta"), "sweep:meta を書き換えている");
+      const after = await callPush(base3, "GET", "/api/items?health=1");
+      assert.strictEqual(after.json.version, versionBeforeSub, "購読登録でキャッシュの版が動いた");
+      assert.deepStrictEqual(readCapture(), [], "購読登録で通知が飛んでいる");
+    });
+
+    await test("通知: 未振り分けが減ると件数つきで1回だけ送る（PATCH）", async () => {
+      const before = readCapture().length;
+      const out = await callPush(base3, "PATCH", "/api/items/1", { owner: "むぎ", by: "テスト" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      const cap = readCapture();
+      assert.strictEqual(cap.length, before + 1, "通知が1回だけでない: " + JSON.stringify(cap.slice(before)));
+      const p = cap[cap.length - 1];
+      assert.strictEqual(p.endpoint, sub1.endpoint);
+      assert.strictEqual(p.body.count, 3);
+      assert.strictEqual(p.body.prev, 4);
+      assert.ok(String(p.body.title).includes("未振り分け 3件"), "タイトルが件数入りでない: " + p.body.title);
+      assert.ok(String(p.body.body).includes("3件"), "本文に件数が無い: " + p.body.body);
+      assert.strictEqual(p.body.url, "/");
+      // 未振り分けに関係ない更新では送らない
+      const same = await callPush(base3, "PATCH", "/api/items/3", { status: "未応募", by: "テスト" });
+      assert.strictEqual(same.status, 200);
+      assert.strictEqual(readCapture().length, before + 1, "件数が変わらないのに通知が飛んでいる");
+    });
+
+    await test("通知: ×の解除で未振り分けに戻ると増える／bulkは増減の合計で判定する", async () => {
+      let n = readCapture().length;
+      await callPush(base3, "PATCH", "/api/items/5", { failed: "", by: "テスト" });
+      let cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.count, 4);
+      assert.strictEqual(cap[cap.length - 1].body.prev, 3);
+      // 相殺（2: 未振り分け→むぎ / 1: むぎ→未振り分け）では件数が変わらない → 通知しない
+      n = readCapture().length;
+      const cancel = await callPush(base3, "POST", "/api/items/bulk", {
+        updates: [{ no: "2", owner: "むぎ" }, { no: "1", owner: "未振り分け" }], by: "テスト",
+      });
+      assert.strictEqual(cancel.status, 200);
+      assert.strictEqual(cancel.json.updated, 2);
+      assert.strictEqual(readCapture().length, n, "相殺なのに通知が飛んでいる");
+      // 1件増える一括更新 → 1回だけ通知
+      const up = await callPush(base3, "POST", "/api/items/bulk", {
+        updates: [{ no: "3", owner: "未振り分け" }], by: "テスト",
+      });
+      assert.strictEqual(up.status, 200);
+      cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.count, 5);
+      assert.strictEqual(cap[cap.length - 1].body.prev, 4);
+    });
+
+    await test("通知: 追加（未振り分け）で増える・削除で減る・期限切れ追加は数えない", async () => {
+      let n = readCapture().length;
+      const added = await callPush(base3, "POST", "/api/items", {
+        item: { name: "追加テスト", deadline: future3, owner: "", status: "未応募" }, by: "テスト",
+      });
+      assert.strictEqual(added.status, 201, JSON.stringify(added.json));
+      let cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.count, 6);
+      assert.strictEqual(cap[cap.length - 1].body.prev, 5);
+      n = cap.length;
+      const del = await callPush(base3, "DELETE", "/api/items/" + added.json.item.no, undefined);
+      assert.strictEqual(del.status, 200);
+      cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.count, 5);
+      assert.strictEqual(cap[cap.length - 1].body.prev, 6);
+      // 期限切れの案件は一覧に出ないので、追加しても数も通知も変えない
+      n = cap.length;
+      const expired = await callPush(base3, "POST", "/api/items", {
+        item: { name: "期限切れ追加", deadline: jstDateTime(Date.now() - 60000), owner: "", status: "未応募" }, by: "テスト",
+      });
+      assert.strictEqual(expired.status, 201, JSON.stringify(expired.json));
+      assert.strictEqual(readCapture().length, n, "期限切れの追加で通知が飛んでいる");
+      const readAfter = await callPush(base3, "GET", "/api/items?include_hidden=1");
+      assert.ok(readAfter.json.purged.count >= 1, "期限切れが消えていない");
+      assert.strictEqual(readCapture().length, n, "期限切れの削除で通知が飛んでいる");
+      assert.strictEqual((await callPush(base3, "GET", "/api/push/key")).json.count, 5);
+    });
+
+    await test("通知: 画面（x-sweep-app: 1）からの操作は通知せず、見た件数としてそろえる", async () => {
+      const n = readCapture().length;
+      const out = await callPush(base3, "PATCH", "/api/items/7", { owner: "むぎ", by: "サイト" }, { "x-sweep-app": "1" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(readCapture().length, n, "画面からの操作で自分に通知が飛んでいる");
+      const key = await callPush(base3, "GET", "/api/push/key");
+      assert.strictEqual(key.json.count, 4);
+      assert.strictEqual(key.json.notified, 4, "画面で見た件数が基準に反映されていない");
+      // 次の外部からの変更は、画面で見た 4件 と比べて通知する
+      const ext = await callPush(base3, "PATCH", "/api/items/2", { owner: "未振り分け", by: "テスト" });
+      assert.strictEqual(ext.status, 200);
+      const cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.count, 5);
+      assert.strictEqual(cap[cap.length - 1].body.prev, 4, "前回通知件数が画面で見た 4件 になっていない");
+    });
+
+    await test("通知: 書換のたびに全件（HGETALL）を読まない（キャッシュ上の件数を使う）", async () => {
+      await callPush(base3, "GET", "/api/items?include_hidden=1");   // キャッシュを温める
+      redis3.resetLog();
+      await callPush(base3, "PATCH", "/api/items/2", { owner: "むぎ", by: "テスト" });
+      assert.deepStrictEqual(redis3.log.filter((c) => c[0] === "HGETALL"), [], "書き込みで HGETALL を読んでいる: " + JSON.stringify(redis3.log));
+      assert.ok(redis3.log.some((c) => c[0] === "GET" && c[1] === "sweep:push_state"), "軽量な状態キーを使っていない");
+      assert.ok(!redis3.log.some((c) => c[1] === "sweep:counter"), "カウンターのキーに触っている");
+    });
+
+    await test("通知: テスト送信は notified を変えず、今の件数で送る", async () => {
+      const keyBefore = (await callPush(base3, "GET", "/api/push/key")).json;
+      const n = readCapture().length;
+      const out = await callPush(base3, "POST", "/api/push/test", { by: "テスト" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.sent, 1);
+      assert.strictEqual(out.json.pushed, true);
+      const cap = readCapture();
+      assert.strictEqual(cap.length, n + 1);
+      assert.strictEqual(cap[cap.length - 1].body.test, true);
+      assert.strictEqual(cap[cap.length - 1].body.count, keyBefore.count);
+      const keyAfter = (await callPush(base3, "GET", "/api/push/key")).json;
+      assert.strictEqual(keyAfter.notified, keyBefore.notified, "テスト送信で notified が変わった");
+    });
+
+    await test("通知: 410 Gone の購読は自動で消す（残りの購読には届く）", async () => {
+      const subGone = { endpoint: "https://push.example/gone", keys: { p256dh: "p256dh-g", auth: "auth-g" } };
+      const sub = await callPush(base3, "POST", "/api/push/subscribe", { subscription: subGone, count: 4 });
+      assert.strictEqual(sub.status, 200);
+      assert.strictEqual(sub.json.subscribers, 2);
+      const out = await callPush(base3, "PATCH", "/api/items/3", { owner: "むぎ", by: "テスト" });
+      assert.strictEqual(out.status, 200);
+      const key = await callPush(base3, "GET", "/api/push/key");
+      assert.strictEqual(key.json.subscribers, 1, "410 の購読が残っている");
+      const cap = readCapture();
+      assert.ok(cap.some((p) => p.endpoint === sub1.endpoint && p.body.count === 4), "残った購読に届いていない");
+      assert.ok(!cap.some((p) => p.endpoint === subGone.endpoint), "410 の購読にも記録している");
+    });
+
+    // キャッシュが空のインスタンス（サーバーを起動し直した直後）の最初の書き込みでも
+    // 全件を読まずに増減（delta）で件数が合い、通知が飛ぶことを確かめる。
+    child3.kill();
+    await new Promise((r) => child3.once("exit", r));
+    resetCapture();
+    redis3.resetLog();
+    child3 = spawnPushServer();
+    await waitForServer(child3, base3);
+    await test("通知: キャッシュの無いインスタンスの書き込みも delta で件数が合い、HGETALL を出さない", async () => {
+      const out = await callPush(base3, "PATCH", "/api/items/2", { owner: "", by: "テスト" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.deepStrictEqual(redis3.log.filter((c) => c[0] === "HGETALL"), [], "HGETALL を読んでいる: " + JSON.stringify(redis3.log));
+      const cap = readCapture();
+      assert.strictEqual(cap.length, 1, "通知が飛んでいない: " + JSON.stringify(cap));
+      assert.strictEqual(cap[0].body.count, 4);
+      assert.strictEqual(cap[0].body.prev, 3);
+      const key = await callPush(base3, "GET", "/api/push/key");
+      assert.strictEqual(key.json.count, 4);
+      assert.strictEqual(key.json.notified, 4);
+    });
+
+    await test("購読解除: DELETE で消え、そのあとの変化では通知しない", async () => {
+      const del = await callPush(base3, "DELETE", "/api/push/subscribe", { endpoint: sub1.endpoint });
+      assert.strictEqual(del.status, 200, JSON.stringify(del.json));
+      assert.strictEqual(del.json.removed, 1);
+      assert.strictEqual(del.json.subscribers, 0);
+      const empty = await callPush(base3, "DELETE", "/api/push/subscribe", { endpoint: "" });
+      assert.strictEqual(empty.status, 400);
+      assert.strictEqual(empty.json.error, "bad_subscription");
+      const n = readCapture().length;
+      const out = await callPush(base3, "PATCH", "/api/items/1", { owner: "むぎ", by: "テスト" });
+      assert.strictEqual(out.status, 200);
+      assert.strictEqual(readCapture().length, n, "購読が無いのに送っている");
+      const key = await callPush(base3, "GET", "/api/push/key");
+      assert.strictEqual(key.json.subscribers, 0);
+      assert.strictEqual(key.json.notified, 3);
+      const testNoSub = await callPush(base3, "POST", "/api/push/test", {});
+      assert.strictEqual(testNoSub.status, 200);
+      assert.strictEqual(testNoSub.json.sent, 0);
+    });
+  } finally {
+    child3.kill();
+    await redis3.close();
+    resetCapture();
+  }
+
+  // ================= PWA（manifest・アイコン・Service Worker・画面の設定UI） =================
+  await test("PWA: manifest.json とアイコン（192/512・apple-touch-icon 180）が揃っている", () => {
+    const manifestPath = path.join(ROOT, "public", "manifest.json");
+    assert.ok(fs.existsSync(manifestPath), "public/manifest.json が無い");
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.strictEqual(manifest.display, "standalone");
+    assert.strictEqual(manifest.start_url, "/");
+    assert.strictEqual(manifest.scope, "/");
+    const pngSize = (file) => {
+      const b = fs.readFileSync(file);
+      assert.strictEqual(b.slice(1, 4).toString("ascii"), "PNG", file + " が PNG でない");
+      return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+    };
+    const icons = Array.isArray(manifest.icons) ? manifest.icons : [];
+    const bySize = {};
+    for (const ic of icons) {
+      assert.strictEqual(ic.type, "image/png");
+      const file = path.join(ROOT, "public", String(ic.src).replace(/^\//, ""));
+      assert.ok(fs.existsSync(file), "アイコンが無い: " + ic.src);
+      const m = /^(\d+)x(\d+)$/.exec(ic.sizes);
+      assert.ok(m, "sizes の書き方が違う: " + ic.sizes);
+      const size = pngSize(file);
+      assert.deepStrictEqual(size, { w: Number(m[1]), h: Number(m[2]) }, ic.src + " の実寸が sizes と違う");
+      bySize[ic.sizes] = ic;
+    }
+    assert.ok(bySize["192x192"], "192x192 のアイコンが無い");
+    assert.ok(bySize["512x512"], "512x512 のアイコンが無い");
+    assert.ok(icons.some((ic) => ic.purpose === "maskable"), "maskable アイコンが無い");
+    const apple = path.join(ROOT, "public", "apple-touch-icon.png");
+    assert.ok(fs.existsSync(apple), "public/apple-touch-icon.png が無い");
+    assert.deepStrictEqual(pngSize(apple), { w: 180, h: 180 }, "apple-touch-icon が 180x180 でない");
+  });
+
+  await test("PWA: index.html が manifest・apple-touch-icon・ホーム画面用メタを読み込む", () => {
+    for (const s of [
+      '<link rel="manifest" href="/manifest.json">',
+      '<link rel="apple-touch-icon"',
+      'name="apple-mobile-web-app-capable" content="yes"',
+      'name="apple-mobile-web-app-title" content="懸賞リスト"',
+    ]) {
+      assert.ok(htmlPush.includes(s), "head に " + s + " が無い");
+    }
+  });
+
+  await test("PWA: sw.js は /sw.js（スコープ /）で、push で setAppBadge/clearAppBadge と showNotification を実行する", () => {
+    const swPath = path.join(ROOT, "public", "sw.js");
+    assert.ok(fs.existsSync(swPath), "public/sw.js が無い（/sw.js で配信されない）");
+    const sw = fs.readFileSync(swPath, "utf8");
+    for (const s of [
+      'addEventListener(\'push\'',
+      "self.navigator.setAppBadge",
+      "self.navigator.clearAppBadge",
+      "self.registration.showNotification",
+      "addEventListener('notificationclick'",
+    ]) {
+      assert.ok(sw.includes(s), "sw.js に " + s + " が無い");
+    }
+    // push ハンドラの中でバッジ更新→showNotification の順に呼ぶ
+    const pushAt = sw.indexOf("addEventListener('push'");
+    const badgeAt = sw.indexOf("applyBadge(count)", pushAt);
+    const showAt = sw.indexOf("showNotification(title, options)", pushAt);
+    assert.ok(pushAt >= 0 && badgeAt > pushAt && showAt > badgeAt, "push でバッジ更新のあと通知していない");
+    const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, "vercel.json"), "utf8"));
+    const swHeader = (vercel.headers || []).find((h) => h.source === "/sw.js");
+    assert.ok(swHeader, "vercel.json に /sw.js のヘッダーが無い");
+    assert.ok(swHeader.headers.some((h) => h.key === "Service-Worker-Allowed" && h.value === "/"), "Service-Worker-Allowed: / が無い");
+    assert.ok(swHeader.headers.some((h) => h.key === "Cache-Control" && /no-cache/.test(h.value)), "sw.js がキャッシュされうる");
+  });
+
+  await test("画面: 「🔔 通知・バッジ設定」ボタンと有効化の流れ（許可→購読→保存）がある", () => {
+    for (const s of [
+      'id="pushOpen"',
+      "🔔 通知・バッジ設定",
+      'id="pushEnable"',
+      'id="pushTest"',
+      'id="pushDisable"',
+      'navigator.serviceWorker.register("/sw.js", { scope: "/" })',
+      "await Notification.requestPermission()",
+      "reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(keyOut.publicKey) })",
+      "reqAt(PUSH_API, \"GET\", \"/key\"",
+      "reqAt(PUSH_API, \"POST\", \"/subscribe\"",
+      "reqAt(PUSH_API, \"POST\", \"/test\"",
+      "reqAt(PUSH_API, \"DELETE\", \"/subscribe\"",
+      'opt.headers["x-sweep-app"] = "1"',
+      "syncAppBadge(c.unassigned);",
+      "navigator.setAppBadge(v)",
+      "navigator.clearAppBadge()",
+    ]) {
+      assert.ok(htmlPush.includes(s), "画面に " + s + " が無い");
+    }
+  });
+
+  await test("画面（実実行）：syncAppBadge は未振り分け件数を setAppBadge、0件なら clearAppBadge で消す", () => {
+    const start = htmlPush.indexOf("function syncAppBadge(n){");
+    assert.ok(start >= 0, "syncAppBadge が無い");
+    let depth = 0;
+    let end = start;
+    for (let i = htmlPush.indexOf("{", start); i < htmlPush.length; i += 1) {
+      if (htmlPush[i] === "{") depth += 1;
+      else if (htmlPush[i] === "}") { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+    }
+    const calls = [];
+    const sandbox = {
+      navigator: {
+        setAppBadge: (n) => { calls.push(["set", n]); return Promise.resolve(); },
+        clearAppBadge: () => { calls.push(["clear"]); return Promise.resolve(); },
+      },
+      document: { getElementById: () => null },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(htmlPush.slice(start, end) + "\nthis.syncAppBadge = syncAppBadge;", sandbox);
+    sandbox.syncAppBadge(5);
+    sandbox.syncAppBadge(0);
+    sandbox.syncAppBadge(12);
+    assert.deepStrictEqual(calls, [["set", 5], ["clear"], ["set", 12]]);
+  });
 
   // ================= 画面ロジック（優先順位・人別フィルター） =================
   const now = new Date(2026, 10, 19, 12, 0, 0); // 2026-11-19 12:00

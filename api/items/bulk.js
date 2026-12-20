@@ -5,7 +5,7 @@
 //   1件の失敗で他を巻き戻さない（成功したものはそのまま残る）。
 
 const store = require('../../lib/store');
-const { send, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
+const { send, readBody, queryOf, authorized, actor, isAppRequest, fail } = require('../../lib/http');
 
 module.exports = async (req, res) => {
   const method = (req.method || 'POST').toUpperCase();
@@ -22,7 +22,7 @@ module.exports = async (req, res) => {
     }
     const updates = Array.isArray(body.updates) ? body.updates : [];
     if (!updates.length) return send(res, 400, { ok: false, error: 'bad_request', message: 'updates が空です。' });
-    const out = await store.bulkPatch(updates, actor(req, body));
+    const out = await store.bulkPatch(updates, actor(req, body), { silent: isAppRequest(req) });
     return send(res, 200, {
       ok: true,
       requested: updates.length,

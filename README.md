@@ -23,6 +23,8 @@ Upstash Redis
     sweep:meta  … 最終更新時刻・最終更新者など
     sweep:counter … 応募キリ番カウンター（応募した数）のJSON
     sweep:applied_days … 日ごとの応募数（field = JSTの日付 YYYY-MM-DD、値 = その日の応募完了数）
+    sweep:push_subs … 通知の購読（Web Push の endpoint と鍵の配列。軽量な専用キー）
+    sweep:push_state … バッジの件数と前回通知件数（JSON {count, notified, updated_at, last_push}。軽量な専用キー）
 ```
 
 - 1件＝1フィールドで持つので、むぎときなこが別々の案件を同時に更新しても消し合わない。
@@ -123,6 +125,10 @@ Upstash 無料枠（10GB/月）が 9GB に達したため、読み取りを軽�
 | POST | `/api/items`（`{items:[…],mode:"replace"\|"merge"}`） | まとめて投入（移行・復旧用。人が使う想定） |
 | GET | `/api/counter` | 応募キリ番カウンター（応募した数）と今日（JST）の応募数を取得 |
 | POST / PATCH | `/api/counter` | カウンターの加算・数値合わせ（下の「応募キリ番カウンター」参照） |
+| GET | `/api/push/key` | 通知・バッジ設定の情報（VAPID公開鍵・設定済み・現在の未振り分け件数・購読数・前回通知件数）。合言葉が必要 |
+| POST | `/api/push/subscribe` | 通知の購読を登録 `{subscription:{endpoint,keys:{p256dh,auth}}, count?, by?}`（登録直後は現在の件数を基準にして通知しない） |
+| DELETE | `/api/push/subscribe` | 通知の購読を解除 `{endpoint}` |
+| POST | `/api/push/test` | テスト通知を送る（`notified` は変えない。件数はサーバーが数えた未振り分け件数） |
 
 ### エラーコード
 
@@ -272,6 +278,39 @@ curl -s -X POST 'https://sweepstakes-viewer.vercel.app/api/counter' \
   -d '{"set":120,"by":"わきさか"}'
 ```
 
+## アイコンバッジ・Web Push（2026-12-20〜）
+
+iPhone のホーム画面に追加したアプリ（iOS Safari PWA）の**アイコン右上に「未振り分け」タブの件数を赤丸バッジ**で出し、
+アプリを閉じている間も件数が変わったら**通知バナー**で知らせる。
+
+- **バッジの数字**：画面の `counts().unassigned`（`public/logic.js` の `tabOf` が `unassigned` の件数）と完全に同じ。
+  サーバー側の判定は `lib/badge.js` が同じ規則（やらない ＞ × ＞ 毎日応募 ＞ 未振り分け ＞ 応募済み ＞ 振り分け済み。
+  日付は JST 固定差で見る）で数える。締切切れは一覧に出ないので数えない。
+- **アプリを開いたとき・操作したとき**：画面が `navigator.setAppBadge(count)`（0件なら `clearAppBadge()`）で同期する。
+  画面のリクエストには `x-sweep-app: 1` を付け、サーバーはその操作で自分に通知を送らずに「見た件数」として記録する。
+- **閉じている間（Web Push）**：API経由で未振り分け件数が前回（`notified`）から変わったとき、
+  `lib/push.js` が購読中の端末へ `{type:"sweep-badge", count, prev, title, body, url:"/", tag:"sweep-unassigned"}` を送る。
+  `public/sw.js`（`/sw.js`・スコープ `/`）の `push` イベントが `self.navigator.setAppBadge(count)`（0件なら `clearAppBadge()`）と
+  `self.registration.showNotification(...)` を実行する（iOS Safari はサイレント更新不可・`showNotification` 必須）。
+  通知をタップするとアプリを開く。
+- **端末側の設定**：画面の **「🔔 通知・バッジ設定」** ボタン →「通知を有効にする」で、
+  タップ起点で `Notification.requestPermission()` → `pushManager.subscribe({applicationServerKey})` → `POST /api/push/subscribe` を行う。
+  「テスト通知を送る」「通知をオフにする」もある。
+- **iPhone で使うときの手順**：
+  1. Safari で `https://sweepstakes-viewer.vercel.app/` を開く。
+  2. 共有ボタン → **「ホーム画面に追加」**（iOS 16.4 以降。ホーム画面のアプリから開いたときだけ Web Push が使える）。
+  3. ホーム画面のアイコンからアプリを開き、「🔔 通知・バッジ設定」→「通知を有効にする」→ 通知を**許可**。
+  4. 「テスト通知を送る」で届くことを確認する（届かないときは iPhone の「設定 > 通知 > 懸賞リスト」を確認）。
+- **環境変数（Vercel・Production）**：`VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`（必須・`web-push generate-vapid-keys` で生成）／`VAPID_SUBJECT`（任意、未設定なら `mailto:amuzak3150@gmail.com`）。
+  秘密鍵はリポジトリに置かず Vercel の環境変数だけに入れる。公開鍵は `GET /api/push/key`（合言葉あり）が返す。
+- **帯域の節約**：購読と状態は専用の軽量キー `sweep:push_subs` / `sweep:push_state` だけを使い、`HGETALL` は増やさない。
+  件数はキャッシュ上の一覧（`lib/badge.js`）で数え、キャッシュが無いインスタンスの書き込みは変えた1件の増減（delta）だけを足す。
+  期限切れで一覧から外れる分は `purgeExpired` が同じく件数をそろえる。変更が無いときは書き込みもしない。
+  購読登録・解除・テスト送信は `sweep:meta`（キャッシュの版）を動かさない。
+- **PWA 資産**：`public/manifest.json`（`display:"standalone"`・`start_url:"/"`・アイコン192/512 PNG・maskable）、
+  `public/icons/*.png`、`public/apple-touch-icon.png`（180x180）、`public/sw.js`。
+  `vercel.json` で `/sw.js` に `Service-Worker-Allowed: /` と `Cache-Control: no-cache`、`/manifest.json` に `application/manifest+json` を付けている。
+
 ## 画面
 
 - タブは6つ：**未振り分け / 振り分け済み / 応募済み / 毎日応募 / × できなかった / やらない**。
@@ -358,6 +397,10 @@ node tools/preview.js                                   # 擬似Redis＋server.j
 
 `tests/run.js` は擬似Redis（`tests/fake-redis.js`）を立てて本物の `server.js` / `api/` / `lib/` を
 そのまま動かすので、Upstash の実データを汚さずに failed・pad の設定・解除・バリデーション・
+通知・バッジ（`lib/badge.js` の判定が画面の `logic.tabOf` と一致・`/api/push/*` の購読登録/解除/テスト送信・
+未振り分け件数の増減で通知が1回だけ飛ぶこと・`x-sweep-app:1` では通知しないこと・410 の購読自動削除・
+キャッシュの無いインスタンスの delta・HGETALL を増やさないこと・PWA の manifest/アイコン/sw.js/画面UI）も確認する。
+通知の送信は `tests/push-server.js` が本物の代わりにファイルへ記録する。
 `?failed=1`・bulk・振り分け優先順位・人別フィルター（パッド含む）・応募キリ番カウンター
 （初期値・加算・まとめて加算・set・0未満防止・不正値400・認証・GETで書き込まないこと）を確認できる。
 締切切れの自動完全削除は、JSTの日付境界・時刻指定の1秒手前/後・応募済みも消えること・読めない締切は残ること・

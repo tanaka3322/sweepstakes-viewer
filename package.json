@@ -1,6 +1,6 @@
 {
   "name": "sweepstakes-viewer",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "懸賞_共通応募リストのスマホ専用ビューア（DB版）",
   "engines": {
@@ -9,5 +9,8 @@
   "scripts": {
     "start": "node server.js",
     "test": "node tests/run.js"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
   }
 }

@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f4ef">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="懸賞リスト">
 <title>懸賞リスト（スマホ用）</title>
 <style>
   :root{ --bg:#f6f4ef; --card:#fff; --ink:#22201c; --muted:#6f6a5e; --line:#e3ded2;
@@ -182,6 +189,35 @@
   .empty .links{ display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:12px; }
   .empty .links button{ border:1px solid var(--line); background:var(--card); color:var(--ink);
         border-radius:999px; padding:9px 14px; font-size:14px; min-height:40px; }
+  /* ===== 通知・アイコンバッジ設定（2026-12-20） ===== */
+  .pushbar{ display:flex; align-items:center; gap:8px; margin-top:6px; }
+  .pushbtn{ flex:1 1 auto; border:1px solid var(--line); background:var(--card); color:var(--ink);
+            border-radius:999px; padding:8px 12px; font-size:13.5px; font-weight:700; min-height:40px; }
+  .pushbtn:active{ opacity:.7; }
+  .pushchip{ flex:0 0 auto; font-size:12px; font-weight:700; color:var(--muted); background:#efe9dc;
+             border-radius:999px; padding:4px 9px; white-space:nowrap; }
+  .sheetBack{ position:fixed; inset:0; z-index:30; background:rgba(20,18,14,.45); display:flex;
+              align-items:flex-end; justify-content:center; }
+  .sheetBack[hidden]{ display:none; }
+  .sheet{ width:100%; max-width:560px; max-height:88vh; max-height:88dvh; overflow-y:auto; background:var(--card);
+          border-radius:18px 18px 0 0; padding:16px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+          box-shadow:0 -6px 24px rgba(0,0,0,.25); }
+  .sheetHead{ display:flex; align-items:center; gap:8px; }
+  .sheetHead h2{ margin:0; font-size:17px; flex:1; }
+  .sheetClose{ border:1px solid var(--line); background:var(--card); border-radius:999px; min-width:40px; min-height:40px; font-size:16px; }
+  .sheet .note{ font-size:13px; line-height:1.65; color:var(--ink); margin:10px 0 8px; }
+  .pushstat{ margin:0; font-size:13px; line-height:1.6; }
+  .pushstat > div{ display:flex; gap:10px; padding:5px 0; border-top:1px dashed var(--line); }
+  .pushstat dt{ flex:0 0 7.2em; color:var(--muted); font-weight:600; }
+  .pushstat dd{ margin:0; flex:1 1 auto; overflow-wrap:anywhere; }
+  .iosnote{ font-size:12px; line-height:1.6; color:#7a4b1e; background:#fff4e5; border:1px solid #f0d2ad; border-radius:8px; padding:7px 9px; margin:10px 0 0; }
+  .pushacts{ display:grid; gap:8px; margin-top:12px; }
+  .pushacts button{ width:100%; min-height:46px; border-radius:12px; border:1px solid var(--line); background:var(--card);
+                    color:var(--ink); font-size:15px; font-weight:700; }
+  .pushacts button.primary{ background:var(--accent); border-color:var(--accent); color:#fff; }
+  .pushacts button:disabled{ opacity:.5; }
+  .pushmsg{ font-size:13px; line-height:1.6; margin:10px 0 0; min-height:1.2em; color:var(--ok); font-weight:600; }
+  .pushmsg.err{ color:var(--today); }
   footer{ font-size:12px; color:var(--muted); text-align:center; padding:0 12px 24px; line-height:1.6; }
 </style>
 </head>
@@ -205,6 +241,10 @@
     <button class="refresh" id="refresh" type="button">最新を読み込む</button>
   </div>
   <div class="meta" id="meta">読み込み中…</div>
+  <div class="pushbar">
+    <button class="pushbtn" id="pushOpen" type="button">🔔 通知・バッジ設定</button>
+    <span class="pushchip" id="pushChip">🔔 通知 未設定</span>
+  </div>
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="unassigned" type="button">未振り分け<span class="cnt">-</span></button>
     <button class="tab" data-tab="assigned" type="button">振り分け済み<span class="cnt">-</span></button>
@@ -230,6 +270,29 @@
   <div id="list"></div>
 </main>
 <footer>データ元：データベース（Vercel Storage / Upstash Redis）／応募は公式URL先で行います</footer>
+<div class="sheetBack" id="pushSheet" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="pushTitle">
+    <div class="sheetHead">
+      <h2 id="pushTitle">🔔 通知・アイコンバッジ</h2>
+      <button type="button" class="sheetClose" id="pushClose" aria-label="閉じる">✕</button>
+    </div>
+    <p class="note">ホーム画面のアイコン右上に「未振り分け」の件数を赤丸バッジで出します。アプリを閉じている間も、件数が変わったら通知でお知らせします。</p>
+    <dl class="pushstat">
+      <div><dt>対応</dt><dd id="stSupport">確認中…</dd></div>
+      <div><dt>通知の許可</dt><dd id="stPerm">確認中…</dd></div>
+      <div><dt>この端末の通知</dt><dd id="stSub">確認中…</dd></div>
+      <div><dt>未振り分け</dt><dd id="stCount">—</dd></div>
+      <div><dt>バッジ</dt><dd id="stBadge">—</dd></div>
+    </dl>
+    <p class="iosnote" id="pushIosNote">iPhone は共有メニューの「ホーム画面に追加」で追加したアプリから開いたときだけ通知を許可できます（iOS 16.4 以降）。</p>
+    <div class="pushacts">
+      <button type="button" class="primary" id="pushEnable">通知を有効にする</button>
+      <button type="button" id="pushTest" disabled>テスト通知を送る</button>
+      <button type="button" id="pushDisable" disabled>通知をオフにする</button>
+    </div>
+    <p class="pushmsg" id="pushMsg"></p>
+  </section>
+</div>
 <div class="toast" id="toast"></div>
 
 <script src="config.js"></script>
@@ -240,6 +303,7 @@
 const CONF = window.SWEEP_CONFIG || {};
 const API = CONF.apiBase || "/api/items";
 const COUNTER_API = CONF.counterApiBase || "/api/counter";
+const PUSH_API = CONF.pushApiBase || "/api/push";
 const PASSCODE = CONF.passcode || "";
 const WRITE_TIMEOUT_MS = 10000;
 
@@ -303,6 +367,8 @@ async function reqAt(base, method, path, body, timeoutMs, extraHeaders){
   try{
     const opt = { method, cache: "no-store", signal: ctl.signal, headers: Object.assign({}, extraHeaders || {}) };
     opt.headers["x-chat-passcode"] = PASSCODE;
+    // 画面からの操作だとサーバーに伝える（アプリ側でバッジを合わせるので、自分の操作で通知を送らない）
+    opt.headers["x-sweep-app"] = "1";
     if(body){
       opt.headers["Content-Type"] = "application/json";
       opt.body = JSON.stringify(body);
@@ -624,6 +690,7 @@ function scrollToList(){
 
 function render(){
   const c = counts();
+  if(LOADED) syncAppBadge(c.unassigned);
   renderTabs(c);
   renderFilter();
   renderCounter();
@@ -777,6 +844,196 @@ document.getElementById("toast").addEventListener("click", e => {
 document.getElementById("refresh").addEventListener("click", () => load(false, true));
 document.getElementById("q").addEventListener("input", render);
 
+// ============ アイコンバッジ・通知（Web Push） ============
+// バッジの数字は「未振り分け」タブの件数（counts().unassigned）と完全に同じ。
+function syncAppBadge(n){
+  const v = Math.max(0, Math.floor(Number(n) || 0));
+  try{
+    if(v > 0){
+      if(typeof navigator.setAppBadge === "function"){
+        const p = navigator.setAppBadge(v);
+        if(p && typeof p.catch === "function") p.catch(function(){});
+      }
+    }else if(typeof navigator.clearAppBadge === "function"){
+      const p = navigator.clearAppBadge();
+      if(p && typeof p.catch === "function") p.catch(function(){});
+    }
+  }catch(e){ /* バッジ非対応の環境では何もしない */ }
+  const sheet = document.getElementById("pushSheet");
+  const el = document.getElementById("stCount");
+  if(el && sheet && !sheet.hidden) el.textContent = v + "件";
+}
+
+let SW_REG = null;
+function registerSW(){
+  if(!("serviceWorker" in navigator)) return Promise.resolve(null);
+  if(SW_REG) return Promise.resolve(SW_REG);
+  return navigator.serviceWorker.register("/sw.js", { scope: "/" })
+    .then(function(reg){ SW_REG = reg; return reg; })
+    .catch(function(){ return null; });
+}
+if("serviceWorker" in navigator){
+  // 通知が届いたとき、開いている画面にも件数を伝える（バッジ同期＋一覧の再読み込み）
+  navigator.serviceWorker.addEventListener("message", function(ev){
+    const d = ev.data || {};
+    if(d && d.type === "sweep-badge"){
+      if(typeof d.count === "number") syncAppBadge(d.count);
+      if(document.visibilityState === "visible") load(true);
+    }
+  });
+}
+
+function pushSupported(){
+  return ("serviceWorker" in navigator) && ("PushManager" in window) && ("Notification" in window);
+}
+function isStandalone(){
+  return (navigator.standalone === true) || (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+}
+function b64ToU8(s){
+  const pad = "=".repeat((4 - String(s).length % 4) % 4);
+  const b64 = (String(s) + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(b64);
+  const arr = new Uint8Array(raw.length);
+  for(let i = 0; i < raw.length; i += 1) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+function pushSetMsg(text, isErr){
+  const el = document.getElementById("pushMsg");
+  if(!el) return;
+  el.textContent = text || "";
+  el.className = "pushmsg" + (isErr ? " err" : "");
+}
+
+async function refreshPushUi(){
+  const supported = pushSupported();
+  const perm = supported && ("Notification" in window) ? Notification.permission : "unsupported";
+  let subscribed = false;
+  if(supported){
+    try{
+      const reg = SW_REG || await navigator.serviceWorker.getRegistration();
+      if(reg && reg.pushManager) subscribed = Boolean(await reg.pushManager.getSubscription());
+    }catch(e){ subscribed = false; }
+  }
+  const set = function(id, text){ const el = document.getElementById(id); if(el) el.textContent = text; };
+  set("stSupport", supported ? ("対応" + (isStandalone() ? "（ホーム画面アプリ）" : "（ブラウザ表示中）")) : "非対応（iOSは16.4以降・ホーム画面に追加したアプリで対応）");
+  set("stPerm", perm === "granted" ? "許可済み" : perm === "denied" ? "拒否（iPhoneの「設定 > 通知」から変更）" : perm === "unsupported" ? "—" : "未許可");
+  set("stSub", subscribed ? "登録済み（この端末に通知が届きます）" : "未登録");
+  set("stCount", LOADED ? counts().unassigned + "件" : "—");
+  set("stBadge", ("setAppBadge" in navigator) || typeof navigator.setAppBadge === "function" ? "対応（赤丸バッジ）" : "非対応（通知は届きます）");
+  const btnEnable = document.getElementById("pushEnable");
+  if(btnEnable){
+    btnEnable.disabled = !supported || subscribed;
+    btnEnable.textContent = subscribed ? "通知は有効です" : (perm === "denied" ? "通知がブロックされています（設定を確認）" : "通知を有効にする");
+  }
+  const btnTest = document.getElementById("pushTest");
+  if(btnTest) btnTest.disabled = !subscribed;
+  const btnDisable = document.getElementById("pushDisable");
+  if(btnDisable) btnDisable.disabled = !subscribed;
+  set("pushChip", !supported ? "🔔 通知 非対応" : subscribed ? "🔔 通知 ON" : "🔔 通知 OFF");
+  const ios = document.getElementById("pushIosNote");
+  if(ios) ios.style.display = isStandalone() ? "none" : "block";
+}
+
+function openPushSheet(){
+  const sh = document.getElementById("pushSheet");
+  if(!sh) return;
+  sh.hidden = false;
+  pushSetMsg("");
+  refreshPushUi();
+}
+function closePushSheet(){
+  const sh = document.getElementById("pushSheet");
+  if(sh) sh.hidden = true;
+}
+
+// 「通知を有効にする」：タップの中で Notification.requestPermission() を呼んでから購読する
+async function enablePush(){
+  if(!pushSupported()){
+    pushSetMsg("この端末・ブラウザは通知に対応していません。iPhoneはiOS 16.4以降で「ホーム画面に追加」してから開いてください。", true);
+    await refreshPushUi();
+    return;
+  }
+  let perm;
+  try{ perm = await Notification.requestPermission(); }
+  catch(e){ pushSetMsg("通知の許可を確認できませんでした：" + ((e && e.message) || e), true); return; }
+  if(perm !== "granted"){
+    pushSetMsg(perm === "denied" ? "通知がブロックされています。iPhoneは「設定 > 通知 > 懸賞リスト」から許可できます。" : "通知が許可されませんでした。", true);
+    await refreshPushUi();
+    return;
+  }
+  try{
+    const reg = SW_REG || await registerSW() || await navigator.serviceWorker.ready;
+    const keyOut = await reqAt(PUSH_API, "GET", "/key", null, 12000);
+    if(!keyOut || !keyOut.configured || !keyOut.publicKey){
+      pushSetMsg("サーバーに通知の鍵（VAPID）が設定されていません。", true);
+      return;
+    }
+    let sub = await reg.pushManager.getSubscription();
+    if(!sub){
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(keyOut.publicKey) });
+    }
+    const j = sub.toJSON ? sub.toJSON() : {};
+    const countNow = LOADED ? counts().unassigned : (typeof keyOut.count === "number" ? keyOut.count : 0);
+    await reqAt(PUSH_API, "POST", "/subscribe", {
+      subscription: {
+        endpoint: sub.endpoint,
+        keys: { p256dh: (j.keys && j.keys.p256dh) || "", auth: (j.keys && j.keys.auth) || "" },
+        expirationTime: sub.expirationTime || null
+      },
+      count: countNow,
+      by: "サイト"
+    }, WRITE_TIMEOUT_MS);
+    pushSetMsg("通知を有効にしました。ホーム画面のアイコンに赤丸バッジが出て、未振り分けの件数が変わると通知が届きます。");
+    await refreshPushUi();
+    syncAppBadge(counts().unassigned);
+  }catch(e){
+    const why = e && e.code === "timeout" ? "時間内に応答がありませんでした" : ((e && e.message) || "通信に失敗しました");
+    pushSetMsg("通知を有効にできませんでした：" + why, true);
+    await refreshPushUi();
+  }
+}
+
+async function disablePush(){
+  try{
+    const reg = SW_REG || await navigator.serviceWorker.getRegistration();
+    let endpoint = "";
+    if(reg && reg.pushManager){
+      const sub = await reg.pushManager.getSubscription();
+      if(sub){ endpoint = sub.endpoint; try{ await sub.unsubscribe(); }catch(e){ /* ignore */ } }
+    }
+    if(endpoint) await reqAt(PUSH_API, "DELETE", "/subscribe", { endpoint: endpoint }, WRITE_TIMEOUT_MS);
+    pushSetMsg("通知をオフにしました（この端末の購読を解除しました）。");
+  }catch(e){
+    pushSetMsg("通知をオフにできませんでした：" + ((e && e.message) || e), true);
+  }
+  await refreshPushUi();
+}
+
+async function sendTestPush(){
+  try{
+    const out = await reqAt(PUSH_API, "POST", "/test", { by: "サイト" }, 15000);
+    if(out && out.sent > 0) pushSetMsg("テスト通知を送信しました（未振り分け " + out.count + "件）。数秒以内に届かなければ、iPhoneの通知設定を確認してください。");
+    else pushSetMsg("送信できませんでした（購読がありません）。先に「通知を有効にする」を押してください。", true);
+    await refreshPushUi();
+  }catch(e){
+    pushSetMsg("テスト通知を送れませんでした：" + ((e && e.message) || e), true);
+  }
+}
+
+document.getElementById("pushOpen").addEventListener("click", openPushSheet);
+document.getElementById("pushClose").addEventListener("click", closePushSheet);
+document.getElementById("pushSheet").addEventListener("click", function(e){ if(e.target === this) closePushSheet(); });
+document.getElementById("pushEnable").addEventListener("click", enablePush);
+document.getElementById("pushDisable").addEventListener("click", disablePush);
+document.getElementById("pushTest").addEventListener("click", sendTestPush);
+document.addEventListener("visibilitychange", function(){
+  if(document.visibilityState === "visible" && LOADED){
+    syncAppBadge(counts().unassigned);
+    const sh = document.getElementById("pushSheet");
+    if(sh && !sh.hidden) refreshPushUi();
+  }
+});
+
 // 画面の回転・Safariのツールバーの伸縮で画面の高さが変わったら、カードの高さを測り直す
 window.addEventListener("resize", syncCardHeight);
 window.addEventListener("orientationchange", () => setTimeout(syncCardHeight, 200));
@@ -784,6 +1041,7 @@ if(window.visualViewport) window.visualViewport.addEventListener("resize", syncC
 
 render();
 load(true);
+registerSW().then(function(){ refreshPushUi(); });
 </script>
 </body>
 </html>

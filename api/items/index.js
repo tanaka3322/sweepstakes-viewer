@@ -4,10 +4,10 @@
 // POST /api/items      … 1件追加（No省略時は自動採番。追加前に締切切れを片付ける）／{items:[…],mode:"replace"|"merge"} でまとめて投入
 
 const store = require('../../lib/store');
-const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, fail } = require('../../lib/http');
+const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, isAppRequest, fail } = require('../../lib/http');
 
 // 画面・外部連携の動作確認用の版（package.json の version と揃える）
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 // 本番でどのコミットが動いているか（Vercel が入れる環境変数。ローカルでは null）
 const APP_COMMIT = String(process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || null;
 
@@ -84,7 +84,12 @@ module.exports = async (req, res) => {
       // ?fresh=1 はキャッシュの猶予を飛ばしてDBから読み直す（書き込み側の確認用）。
       // 外部の道具が使う ?t=<時刻> のキャッシュ避けも同じ意味に扱う（従来どおり「いまの内容」を返す）。
       const fresh = String(query.fresh || '') === '1' || query.t !== undefined;
-      const purge = await store.purgeExpired(undefined, { fresh });
+      // 画面（アプリ）から開いたときは、バッジはアプリ側で合わせるので通知は送らない
+      const silent = isAppRequest(req);
+      const purge = await store.purgeExpired(undefined, { fresh, silent });
+      // アプリを開いたときは、いま表示する件数を「見た」としてそろえる（通知は送らない）。
+      // ただし猶予中で手元の内容が古いかもしれない（stale）ときは、正しい版に当てないので触らない。
+      if (silent && store.lastCacheState() !== 'stale') await store.syncBadgeFromCache({ silent: true });
       let items = purge.remaining;
       const includeHidden = String(query.include_hidden || '') === '1';
       if (!includeHidden) {
@@ -128,7 +133,7 @@ module.exports = async (req, res) => {
       // まとめて投入（初回移行・復旧用）
       if (Array.isArray(body.items)) {
         const mode = body.mode === 'merge' ? 'merge' : 'replace';
-        const out = await store.importItems(body.items, mode, actor(req, body));
+        const out = await store.importItems(body.items, mode, actor(req, body), { silent: isAppRequest(req) });
         const saved = await store.listItems();
         return send(res, 200, {
           ok: true,
@@ -141,7 +146,7 @@ module.exports = async (req, res) => {
       }
       // 1件追加
       const src = body.item && typeof body.item === 'object' ? body.item : body;
-      const item = await store.addItem(src, actor(req, body), src && src.no);
+      const item = await store.addItem(src, actor(req, body), src && src.no, { silent: isAppRequest(req) });
       return send(res, 201, { ok: true, item });
     }
 

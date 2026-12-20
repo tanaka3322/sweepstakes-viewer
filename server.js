@@ -8,12 +8,15 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const root = path.join(__dirname, "public");
-const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8", ".css": "text/css; charset=utf-8" };
+const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png" };
 
 const itemsIndex = require("./api/items/index");
 const itemsOne = require("./api/items/[no]");
 const itemsBulk = require("./api/items/bulk");
 const counterApi = require("./api/counter");
+const pushKey = require("./api/push/key");
+const pushSubscribe = require("./api/push/subscribe");
+const pushTest = require("./api/push/test");
 
 // Vercel のファイル配置に合わせた簡易ルーティング
 //   /api/items        → api/items/index.js
@@ -23,6 +26,9 @@ function route(pathname) {
   if (pathname === "/api/items" || pathname === "/api/items/") return { handler: itemsIndex, params: {} };
   if (pathname === "/api/items/bulk") return { handler: itemsBulk, params: {} };
   if (pathname === "/api/counter" || pathname === "/api/counter/") return { handler: counterApi, params: {} };
+  if (pathname === "/api/push/key" || pathname === "/api/push/key/") return { handler: pushKey, params: {} };
+  if (pathname === "/api/push/subscribe" || pathname === "/api/push/subscribe/") return { handler: pushSubscribe, params: {} };
+  if (pathname === "/api/push/test" || pathname === "/api/push/test/") return { handler: pushTest, params: {} };
   const m = pathname.match(/^\/api\/items\/([^/]+)\/?$/);
   if (m) return { handler: itemsOne, params: { no: decodeURIComponent(m[1]) } };
   return null;
@@ -52,7 +58,10 @@ const server = http.createServer((req, res) => {
   const p = url.pathname === "/" ? "/index.html" : url.pathname;
   const file = path.join(root, p);
   if (!file.startsWith(root) || !fs.existsSync(file)) { res.writeHead(404); res.end("not found"); return; }
-  res.writeHead(200, { "Content-Type": types[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" });
+  const headers = { "Content-Type": types[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store" };
+  // サービスワーカーはスコープ / で使う
+  if (p === "/sw.js") headers["Service-Worker-Allowed"] = "/";
+  res.writeHead(200, headers);
   fs.createReadStream(file).pipe(res);
 });
 
