@@ -190,12 +190,13 @@
   .empty .links button{ border:1px solid var(--line); background:var(--card); color:var(--ink);
         border-radius:999px; padding:9px 14px; font-size:14px; min-height:40px; }
   /* ===== 通知・アイコンバッジ設定（2026-12-20） ===== */
-  .pushbar{ display:flex; align-items:center; gap:8px; margin-top:6px; }
-  .pushbtn{ flex:1 1 auto; border:1px solid var(--line); background:var(--card); color:var(--ink);
-            border-radius:999px; padding:8px 12px; font-size:13.5px; font-weight:700; min-height:40px; }
+  /* 通知・バッジ設定は普段の一覧操作で視界に入らないよう、ページ最下部のフッターに控えめに置く */
+  .pushbar{ display:flex; flex-direction:column; align-items:center; gap:6px; margin-top:10px; }
+  .pushbtn{ border:1px solid var(--line); background:transparent; color:var(--muted);
+            border-radius:999px; padding:8px 16px; font-size:12.5px; font-weight:600; min-height:44px; }
   .pushbtn:active{ opacity:.7; }
-  .pushchip{ flex:0 0 auto; font-size:12px; font-weight:700; color:var(--muted); background:#efe9dc;
-             border-radius:999px; padding:4px 9px; white-space:nowrap; }
+  .pushchip{ flex:0 0 auto; font-size:11.5px; font-weight:600; color:var(--muted); background:transparent;
+             border-radius:999px; padding:2px 8px; white-space:nowrap; }
   .sheetBack{ position:fixed; inset:0; z-index:30; background:rgba(20,18,14,.45); display:flex;
               align-items:flex-end; justify-content:center; }
   .sheetBack[hidden]{ display:none; }
@@ -218,7 +219,7 @@
   .pushacts button:disabled{ opacity:.5; }
   .pushmsg{ font-size:13px; line-height:1.6; margin:10px 0 0; min-height:1.2em; color:var(--ok); font-weight:600; }
   .pushmsg.err{ color:var(--today); }
-  footer{ font-size:12px; color:var(--muted); text-align:center; padding:0 12px 24px; line-height:1.6; }
+  footer{ font-size:12px; color:var(--muted); text-align:center; padding:0 12px calc(24px + env(safe-area-inset-bottom, 0px)); line-height:1.6; }
 </style>
 </head>
 <body>
@@ -241,10 +242,6 @@
     <button class="refresh" id="refresh" type="button">最新を読み込む</button>
   </div>
   <div class="meta" id="meta">読み込み中…</div>
-  <div class="pushbar">
-    <button class="pushbtn" id="pushOpen" type="button">🔔 通知・バッジ設定</button>
-    <span class="pushchip" id="pushChip">🔔 通知 未設定</span>
-  </div>
   <div class="tabs" id="tabs">
     <button class="tab on" data-tab="unassigned" type="button">未振り分け<span class="cnt">-</span></button>
     <button class="tab" data-tab="assigned" type="button">振り分け済み<span class="cnt">-</span></button>
@@ -269,7 +266,13 @@
   <div class="count" id="count"></div>
   <div id="list"></div>
 </main>
-<footer>データ元：データベース（Vercel Storage / Upstash Redis）／応募は公式URL先で行います</footer>
+<footer>
+  <div>データ元：データベース（Vercel Storage / Upstash Redis）／応募は公式URL先で行います</div>
+  <div class="pushbar">
+    <button class="pushbtn" id="pushOpen" type="button">🔔 通知・バッジ設定</button>
+    <span class="pushchip" id="pushChip">🔔 通知 未設定</span>
+  </div>
+</footer>
 <div class="sheetBack" id="pushSheet" hidden>
   <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="pushTitle">
     <div class="sheetHead">

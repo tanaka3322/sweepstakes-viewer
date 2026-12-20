@@ -290,10 +290,17 @@ iPhone のホーム画面に追加したアプリ（iOS Safari PWA）の**アイ
   画面のリクエストには `x-sweep-app: 1` を付け、サーバーはその操作で自分に通知を送らずに「見た件数」として記録する。
 - **閉じている間（Web Push）**：API経由で未振り分け件数が前回（`notified`）から変わったとき、
   `lib/push.js` が購読中の端末へ `{type:"sweep-badge", count, prev, title, body, url:"/", tag:"sweep-unassigned"}` を送る。
+- **通知の「by ○○」**：誰が追加・更新したかが分かるときは、通知本文の末尾に「 by きなこ」の形で付ける
+  （例: `未振り分けが 200件になりました（+3件） by きなこ`）。
+  操作した人として `body.by` / ヘッダー `x-chat-by` を使い、無いときは POST単体の `item.by`・`created_by`・`updated_by`、
+  `POST /api/items/bulk` の各更新の `by`・`updated_by`、まとめて投入の項目の `by`・`created_by`・`updated_by` を見る。
+  複数名は重複を除いて「きなこ・ゆず」のようにまとめる（最大20文字）。
+  「サイト」や空など人名でない値、自動処理（締切切れの削除など）では付けない。
+  payload の `by` フィールドと `sweep:push_state` の `last_push.by` にも残る。
   `public/sw.js`（`/sw.js`・スコープ `/`）の `push` イベントが `self.navigator.setAppBadge(count)`（0件なら `clearAppBadge()`）と
   `self.registration.showNotification(...)` を実行する（iOS Safari はサイレント更新不可・`showNotification` 必須）。
   通知をタップするとアプリを開く。
-- **端末側の設定**：画面の **「🔔 通知・バッジ設定」** ボタン →「通知を有効にする」で、
+- **端末側の設定**：画面の **「🔔 通知・バッジ設定」** ボタン（一覧をすべてスクロールした最下部のフッターに控えめに配置）→「通知を有効にする」で、
   タップ起点で `Notification.requestPermission()` → `pushManager.subscribe({applicationServerKey})` → `POST /api/push/subscribe` を行う。
   「テスト通知を送る」「通知をオフにする」もある。
 - **iPhone で使うときの手順**：

@@ -1667,6 +1667,165 @@ async function main() {
     resetCapture();
   }
 
+  // ================= 通知の「by ○○」表示（2026-12-20） =================
+  resetCapture();
+  const redis4 = createFakeRedis();
+  const redisPort4 = await redis4.listen();
+  const appPort4 = 3296;
+  const base4 = "http://127.0.0.1:" + appPort4;
+  const spawnPushServer4 = () => spawn(process.execPath, [path.join(__dirname, "push-server.js")], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, pushEnv, {
+      PORT: String(appPort4),
+      KV_REST_API_URL: "http://127.0.0.1:" + redisPort4,
+      KV_REST_API_TOKEN: "test-token",
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const child4 = spawnPushServer4();
+  try {
+    await waitForServer(child4, base4);
+    const future4 = jstDate(Date.now() + 40 * 86400000);
+    const seed4 = [
+      { no: "1", name: "未振り分け1", deadline: future4, status: "未応募", owner: "" },
+      { no: "2", name: "未振り分け2", deadline: future4, status: "未応募", owner: "" },
+      { no: "3", name: "担当あり", deadline: future4, status: "未応募", owner: "むぎ" },
+      { no: "4", name: "×", deadline: future4, status: "未応募", owner: "", failed: "×" },
+    ];
+    await callPush(base4, "POST", "/api/items", { items: seed4, mode: "replace" });   // 担当者なしの投入（基準づくり。通知しない）
+    const key4 = await callPush(base4, "GET", "/api/push/key");
+    assert.strictEqual(key4.json.count, 2, "seed の未振り分けが2件でない: " + JSON.stringify(key4.json));
+    assert.strictEqual(key4.json.notified, 2);
+    const sub4 = { endpoint: "https://push.example/by-sub", keys: { p256dh: "p256dh-by", auth: "auth-by" }, expirationTime: null };
+    const sub4Res = await callPush(base4, "POST", "/api/push/subscribe", { subscription: sub4, count: 2 });
+    assert.strictEqual(sub4Res.status, 200, JSON.stringify(sub4Res.json));
+    assert.deepStrictEqual(readCapture(), [], "基準づくりで通知が飛んでいる");
+
+    await test("通知 by: buildPayload は by があるときだけ末尾に「 by ○○」を付ける", () => {
+      const pushLib = require("../lib/push");
+      assert.strictEqual(pushLib.buildPayload(5, 4, { by: "きなこ" }).body, "未振り分けが 5件になりました（+1件） by きなこ");
+      assert.strictEqual(pushLib.buildPayload(4, 5, { by: "むぎ" }).body, "未振り分けが 4件になりました（-1件／前回 5件） by むぎ");
+      assert.strictEqual(pushLib.buildPayload(0, 2, { by: "ゆず" }).body, "未振り分けは 0件になりました（前回 2件） by ゆず");
+      assert.strictEqual(pushLib.buildPayload(5, 4, {}).body, "未振り分けが 5件になりました（+1件）");
+      assert.strictEqual(pushLib.buildPayload(5, 4, { by: "サイト" }).body, "未振り分けが 5件になりました（+1件）");
+      assert.strictEqual(pushLib.buildPayload(5, 4, { by: "" }).body, "未振り分けが 5件になりました（+1件）");
+      assert.strictEqual(pushLib.buildPayload(5, 4, { by: ["きなこ", "ゆず", "きなこ", "サイト"] }).body, "未振り分けが 5件になりました（+1件） by きなこ・ゆず");
+      assert.strictEqual(pushLib.buildPayload(5, null, { test: true, by: "きなこ" }).body, "テスト通知です。未振り分けは 5件です。");
+      assert.strictEqual(pushLib.joinBy("九・ゆず"), "九・ゆず");
+      assert.strictEqual(pushLib.joinBy("サイト"), "");
+      assert.strictEqual(pushLib.cleanBy(" むぎ "), "むぎ");
+      assert.strictEqual(pushLib.cleanBy("画面"), "");
+    });
+
+    await test("通知 by: PATCH の by（きなこ）が本文の末尾に付く", async () => {
+      const out = await callPush(base4, "PATCH", "/api/items/1", { owner: "むぎ", by: "きなこ" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      const cap = readCapture();
+      assert.strictEqual(cap.length, 1, "通知が1回だけでない: " + JSON.stringify(cap));
+      assert.strictEqual(cap[0].body.body, "未振り分けが 1件になりました（-1件／前回 2件） by きなこ");
+      assert.strictEqual(cap[0].body.by, "きなこ");
+      const key = await callPush(base4, "GET", "/api/push/key");
+      assert.strictEqual(key.json.last_push.by, "きなこ", "last_push に by が残っていない");
+    });
+
+    await test("通知 by: サイトや空・by なし（特定不能）は付けない", async () => {
+      const n = readCapture().length;
+      const out = await callPush(base4, "PATCH", "/api/items/1", { owner: "", by: "サイト" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      let cap = readCapture();
+      assert.strictEqual(cap.length, n + 1, "通知が飛んでいない");
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 2件になりました（+1件）");
+      assert.ok(!("by" in cap[cap.length - 1].body), "サイトなのに by が入っている: " + JSON.stringify(cap[cap.length - 1].body));
+      const out2 = await callPush(base4, "PATCH", "/api/items/2", { owner: "むぎ" });
+      assert.strictEqual(out2.status, 200, JSON.stringify(out2.json));
+      cap = readCapture();
+      assert.strictEqual(cap.length, n + 2);
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 1件になりました（-1件／前回 2件）");
+      assert.ok(!("by" in cap[cap.length - 1].body), "by なしなのに by が入っている");
+    });
+
+    await test("通知 by: POST単体は body.by（むぎ）、無ければ item.created_by（パッド）／DELETE は by（九）", async () => {
+      const a = await callPush(base4, "POST", "/api/items", {
+        item: { name: "追加むぎ", deadline: future4, owner: "", status: "未応募" }, by: "むぎ",
+      });
+      assert.strictEqual(a.status, 201, JSON.stringify(a.json));
+      let cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 2件になりました（+1件） by むぎ");
+      const b = await callPush(base4, "POST", "/api/items", {
+        item: { name: "追加パッド", deadline: future4, owner: "", status: "未応募", created_by: "パッド" },
+      });
+      assert.strictEqual(b.status, 201, JSON.stringify(b.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 3件になりました（+1件） by パッド");
+      const d = await callPush(base4, "DELETE", "/api/items/" + b.json.item.no, { by: "九" });
+      assert.strictEqual(d.status, 200, JSON.stringify(d.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 2件になりました（-1件／前回 3件） by 九");
+    });
+
+    await test("通知 by: bulk は複数名を「きなこ・ゆず」にまとめ、同じ名前は繰り返さない", async () => {
+      const itemsNow = await callPush(base4, "GET", "/api/items?include_hidden=1");
+      const addedNo = (itemsNow.json.items.find((it) => it.name === "追加むぎ") || {}).no;
+      assert.ok(addedNo, "追加した案件の No が見つからない");
+      // 複数名混在 → 重複除去してまとめる
+      const mixed = await callPush(base4, "POST", "/api/items/bulk", {
+        updates: [{ no: "1", owner: "むぎ", by: "きなこ" }, { no: addedNo, owner: "むぎ", by: "ゆず" }],
+      });
+      assert.strictEqual(mixed.status, 200, JSON.stringify(mixed.json));
+      let cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けは 0件になりました（前回 2件） by きなこ・ゆず");
+      // 上位の by（むぎ）を1件の一括更新に
+      const top = await callPush(base4, "POST", "/api/items/bulk", {
+        updates: [{ no: "3", owner: "" }], by: "むぎ",
+      });
+      assert.strictEqual(top.status, 200, JSON.stringify(top.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 1件になりました（+1件） by むぎ");
+      // 同じ名前の一括更新（2件とも きなこ）→ 1回だけ
+      const same = await callPush(base4, "POST", "/api/items/bulk", {
+        updates: [{ no: "3", owner: "むぎ", by: "きなこ" }, { no: "4", owner: "むぎ", failed: "", by: "きなこ" }],
+      });
+      assert.strictEqual(same.status, 200, JSON.stringify(same.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けは 0件になりました（前回 1件） by きなこ");
+      // 増える側の複数名
+      const up = await callPush(base4, "POST", "/api/items/bulk", {
+        updates: [{ no: "3", owner: "", by: "きなこ" }, { no: "4", owner: "", by: "ゆず" }],
+      });
+      assert.strictEqual(up.status, 200, JSON.stringify(up.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 2件になりました（+2件） by きなこ・ゆず");
+    });
+
+    await test("通知 by: まとめて投入は項目の created_by 等を重複なくまとめ、body.by を優先する", async () => {
+      const imp = await callPush(base4, "POST", "/api/items", {
+        mode: "merge",
+        items: [
+          { no: "10", name: "九の未振り分け1", deadline: future4, status: "未応募", owner: "", created_by: "九" },
+          { no: "11", name: "ゆずの未振り分け", deadline: future4, status: "未応募", owner: "", created_by: "ゆず" },
+          { no: "12", name: "九の未振り分け2", deadline: future4, status: "未応募", owner: "", created_by: "九" },
+          { no: "13", name: "きなこ登録（サイト更新）", deadline: future4, status: "未応募", owner: "", created_by: "きなこ", updated_by: "サイト" },
+        ],
+      });
+      assert.strictEqual(imp.status, 200, JSON.stringify(imp.json));
+      let cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 6件になりました（+4件） by 九・ゆず・きなこ");
+      const imp2 = await callPush(base4, "POST", "/api/items", {
+        mode: "merge", by: "パッド",
+        items: [
+          { no: "14", name: "パッド投入", deadline: future4, status: "未応募", owner: "", created_by: "九" },
+        ],
+      });
+      assert.strictEqual(imp2.status, 200, JSON.stringify(imp2.json));
+      cap = readCapture();
+      assert.strictEqual(cap[cap.length - 1].body.body, "未振り分けが 7件になりました（+1件） by パッド");
+    });
+  } finally {
+    child4.kill();
+    await redis4.close();
+    resetCapture();
+  }
+
   // ================= PWA（manifest・アイコン・Service Worker・画面の設定UI） =================
   await test("PWA: manifest.json とアイコン（192/512・apple-touch-icon 180）が揃っている", () => {
     const manifestPath = path.join(ROOT, "public", "manifest.json");
@@ -1757,6 +1916,31 @@ async function main() {
     ]) {
       assert.ok(htmlPush.includes(s), "画面に " + s + " が無い");
     }
+  });
+
+  await test("画面: 通知・バッジ設定ボタンはヘッダーではなくページ最下部のフッターにあり、高さ40px以上", () => {
+    const headerStart = htmlPush.indexOf("<header>");
+    const headerEnd = htmlPush.indexOf("</header>");
+    assert.ok(headerStart >= 0 && headerEnd > headerStart, "<header> が見つからない");
+    const headerHtml = htmlPush.slice(headerStart, headerEnd);
+    assert.ok(!headerHtml.includes('id="pushOpen"'), "通知・バッジ設定ボタンがまだヘッダーにある");
+    assert.ok(!headerHtml.includes("通知・バッジ設定"), "ヘッダーに通知設定の文言が残っている");
+    const footerStart = htmlPush.indexOf("<footer>");
+    const footerEnd = htmlPush.indexOf("</footer>");
+    assert.ok(footerStart >= 0 && footerEnd > footerStart, "<footer> が見つからない");
+    const footerHtml = htmlPush.slice(footerStart, footerEnd);
+    assert.ok(footerHtml.includes('id="pushOpen"'), "通知・バッジ設定ボタンがフッターに無い");
+    assert.ok(footerHtml.includes("🔔 通知・バッジ設定"), "ボタンのラベルが変わっている");
+    // 一覧（main）より後＝コンテンツをすべてスクロールした最下部にある
+    const mainEnd = htmlPush.indexOf("</main>");
+    assert.ok(mainEnd >= 0 && htmlPush.indexOf('id="pushOpen"') > mainEnd, "ボタンが一覧より前にある");
+    // ボタンの高さは40px以上（min-height）
+    const m = /\.pushbtn\{[^}]*min-height:\s*(\d+)px/.exec(htmlPush);
+    assert.ok(m, ".pushbtn の min-height が見つからない");
+    assert.ok(Number(m[1]) >= 40, "通知・バッジ設定ボタンの高さが40px未満: " + m[1]);
+    // 控えめな見た目（背景を塗らず、文字色は控えめ）
+    const rule = /\.pushbtn\{[^}]*\}/.exec(htmlPush);
+    assert.ok(rule && /background:transparent/.test(rule[0]) && /color:var\(--muted\)/.test(rule[0]), "ボタンが控えめな見た目になっていない: " + (rule && rule[0]));
   });
 
   await test("画面（実実行）：syncAppBadge は未振り分け件数を setAppBadge、0件なら clearAppBadge で消す", () => {
