@@ -7,7 +7,7 @@ const store = require('../../lib/store');
 const { send, sendNotModified, etagOf, ifNoneMatchHit, readBody, queryOf, authorized, actor, isAppRequest, fail } = require('../../lib/http');
 
 // 画面・外部連携の動作確認用の版（package.json の version と揃える）
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 // 本番でどのコミットが動いているか（Vercel が入れる環境変数。ローカルでは null）
 const APP_COMMIT = String(process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || null;
 
@@ -49,6 +49,9 @@ module.exports = async (req, res) => {
       const configured = store.isConfigured();
       let reachable = false;
       let itemCount = null;
+      let evidenceCount = null;
+      let indexed = null;
+      let evidenceSplit = null;
       let version = null;
       let error = null;
       if (configured) {
@@ -56,6 +59,9 @@ module.exports = async (req, res) => {
           const info = await store.healthInfo();
           reachable = true;
           itemCount = info.itemCount;
+          evidenceCount = info.evidenceCount;
+          indexed = info.indexed;
+          evidenceSplit = info.evidence_split;
           version = info.version;
         } catch (e) {
           error = String((e && e.message) || e);
@@ -69,6 +75,9 @@ module.exports = async (req, res) => {
         configured,
         reachable,
         itemCount,
+        evidenceCount,
+        indexed,
+        evidence_split: evidenceSplit,
         version,
         error,
       });
@@ -99,6 +108,11 @@ module.exports = async (req, res) => {
       // failed=1 … 応募しようとしてできなかった「×」だけを返す（×は非表示にしない）
       const onlyFailed = String(query.failed || '') === '1';
       if (onlyFailed) items = items.filter((it) => String(it.failed || '') === '×');
+      // 一覧では evidence（長文の根拠）を返さない（中身は空文字）。詳細表示や1件取得では返る。
+      // 従来どおり全件の evidence も欲しい呼び出しは ?evidence=1（または ?include_evidence=1）を付ける。
+      //   ※このときだけ sweep:evidence を1回 HGETALL する（約1MB）。
+      const includeEvidence = String(query.evidence || '') === '1' || String(query.include_evidence || '') === '1';
+      if (includeEvidence) items = await store.attachEvidence(items);
       const meta = purge.meta || {};
       // ETag：全件の中身（版）と検索条件が同じなら、本文を送らず 304 を返せる。
       // この取得で消した締切切れ（purged）も含めるので、同じ版でも中身が違えば別の値になる。
@@ -107,6 +121,7 @@ module.exports = async (req, res) => {
         'q=' + String(query.q || ''),
         'hidden=' + (includeHidden ? '1' : '0'),
         'failed=' + (onlyFailed ? '1' : '0'),
+        'ev=' + (includeEvidence ? '1' : '0'),
       ].join('&');
       const etag = etagOf(stamp + '|' + cond + '|' + purge.purged.map((p) => String(p.no)).sort().join(',')
         + '|x=' + (purge.excluded || []).slice().sort().join(','));
@@ -122,6 +137,7 @@ module.exports = async (req, res) => {
         // 画面が次の取得で If-None-Match（X-Sweep-If-None-Match）に使えるようにするため。
         etag,
         count: items.length,
+        evidence_included: includeEvidence,
         items,
         updated_at: meta.updated_at || null,
         // この取得で実際に消した締切切れ（0件なら count:0）。消した中身も返して確認できるようにする
@@ -134,13 +150,14 @@ module.exports = async (req, res) => {
       if (Array.isArray(body.items)) {
         const mode = body.mode === 'merge' ? 'merge' : 'replace';
         const out = await store.importItems(body.items, mode, actor(req, body), { silent: isAppRequest(req) });
-        const saved = await store.listItems();
+        // まとめ投入の応答に全件を含めるために、もう一度全件を読み直す（HGETALL）ことはしない。
+        // 応答の items は、手元にある分（replace なら全件、merge なら更新分＋キャッシュがあれば全件）だけ。
         return send(res, 200, {
           ok: true,
           mode,
           imported: out.count,
-          count: saved.length,
-          items: saved,
+          count: out.totalCount === undefined ? out.count : out.totalCount,
+          items: out.items || [],
           updated_at: out.meta.updated_at,
         });
       }

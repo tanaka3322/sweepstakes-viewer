@@ -19,8 +19,10 @@ Vercel Serverless Function  api/items/*
     │  Redis REST（環境変数 KV_REST_API_URL / KV_REST_API_TOKEN）
     ▼
 Upstash Redis
-    sweep:items … ハッシュ。フィールド=No、値=1件分のJSON
-    sweep:meta  … 最終更新時刻・最終更新者など
+    sweep:items … ハッシュ。フィールド=No、値=1件分のJSON（evidence は入れない）
+    sweep:evidence … ハッシュ。フィールド=No、値=evidence（根拠・確認状況の長文）。一覧では読まない
+    sweep:dups … 重複判定の索引（フィールド= name+url+deadline の SHA1、値=No）。追加時に全件を読まないため
+    sweep:meta  … 最終更新時刻・最終更新者・max_no（採番の上限）など
     sweep:counter … 応募キリ番カウンター（応募した数）のJSON
     sweep:applied_days … 日ごとの応募数（field = JSTの日付 YYYY-MM-DD、値 = その日の応募完了数）
     sweep:push_subs … 通知の購読（Web Push の endpoint と鍵の配列。軽量な専用キー）
@@ -72,6 +74,26 @@ Upstash 無料枠（10GB/月）が 9GB に達したため、読み取りを軽�
 - 応答ヘッダー `X-Sweep-Cache: HIT / STALE / MISS` で、その取得がキャッシュで済んだか（STALE は猶予で手元の内容）・全件を読み直したか（MISS）が分かる（計測用）。
 - 環境変数は Vercel のプロジェクト設定で変えられる。テストでは `SWEEP_CACHE_GRACE_MS=1200`・`SWEEP_PURGE_MIN_INTERVAL_MS=0` にして、従来の検証をそのまま使っている。
 
+### 帯域の節約その3（2026-12-21）― Upstash の月間帯域 9GB/10GB への抜本対策
+
+2026-12-17〜21 にかけて Upstash の月間帯域が 9GB/10GB に達したため、**Upstash から読み出すデータ量そのもの**を減らした。
+
+| 対策 | 内容 | 効果（本番同等 2,106件・2.8MB の擬似Redis実測） |
+|---|---|---|
+| **`evidence` の分離** | 長文の根拠（`evidence`）を `sweep:evidence` に分け、`sweep:items` には入れない。一覧の `GET /api/items` は evidence を読まない（各件 `evidence:""`）。詳細を開いたときだけ `GET /api/items/{no}`（`HGET` 2回）で読む | 一覧の全件読み出し（コールド）: **3.01MB → 2.01MB（-33%）**。一覧の応答サイズ: **2.80MB → 1.84MB（-34%）** |
+| **`GET /api/counter` の軽量化** | 今日の応募数は `sweep:applied_days` の1件だけを読む（キャッシュが無いインスタンスでも全件 HGETALL しない） | コールド時: **3.01MB → 214B（約1/14,000）** |
+| **`PATCH /api/items/{no}` の集計 HGETALL 撤廃** | 「応募済」にしたときの今日の応募数の土台を、全件読みではなく `HINCRBY` で記録 | コールド時: **3.01MB → 2.6KB（約1/1,100）** |
+| **`POST /api/items`（単体追加）の HGETALL 撤廃** | 重複判定は `sweep:dups`（1件 HGET）、採番は `sweep:meta.max_no` | コールド時: **3.01MB → 1.9KB（約1/1,600）** |
+| **`POST /api/items/bulk` の集計 HGETALL 撤廃** | 今日の応募数の土台を全件読みしない（キャッシュがあればメモリ上の一覧から数える） | コールド時: **3.02MB → 10.2KB（約1/300）** |
+| **まとめ投入（merge）の全件読み書き撤廃** | 入ってきた No だけを直接 `HSET`（従来は全件 HGETALL＋全件を一時キーへ書き直し＋RENAME）。応答も全件を読み直さない | コールド時: **6.03MB → 10.3KB（約1/580）** |
+| **`sweep:meta` の肥大防止** | `last_purge.nos` を先頭20件までに制限（表示には未使用。全件削除のたびにメタ情報へ数千件のNoを書き込んでいた） | 書き込み・読み込みのメタ情報が縮小 |
+
+- 一覧の応答で `evidence` の中身が必要な外部ツールは、`GET /api/items?evidence=1`（または `?include_evidence=1`）を付けると従来どおり全件分が返る（そのときだけ `sweep:evidence` を1回 `HGETALL` する）。
+- `GET /api/items?health=1` に `evidenceCount`・`indexed`（重複索引が整備済みか）・`evidence_split` を追加。
+- 既存データの移行（バックフィル）は `POST /api/maintenance/evidence`（合言葉必要・HSCANで少しずつ・何度呼んでも安全）。本番では2026-12-21に実施済み。完了すると `sweep:meta` に `max_no`・`dups_ready`・`evidence_split` が立つ。
+- 画面の詳細（折りたたみ）の「根拠」は、開いたときに `GET /api/items/{no}` で遅延して読み込む。
+- 詳細の実測表と再現方法は `work/sweepstakes-viewer/bench/RESULTS-20261221.md`。
+
 ## API仕様（確定版）
 
 ### 共通
@@ -115,14 +137,15 @@ Upstash 無料枠（10GB/月）が 9GB に達したため、読み取りを軽�
 
 | メソッド | URL | 用途 |
 |---|---|---|
-| GET | `/api/items` | 全件取得。`?q=` キャンペーン名・主催の部分一致＋No（`272`・`No.272`・`#272`・`no272`）、`?include_hidden=1` で「やらない」「応募しない」も含む（既定は除外）、`?failed=1` で `failed==="×"` のものだけ、`?fresh=1`（または `?t=<時刻>` のキャッシュ避け）でキャッシュの猶予を飛ばしてDBから読み直す（書き込み側・応募前の確認用）。**×は通常の取得でも返る**（非表示にしない）。この読み取りのときに締切切れを削除（6時間に1回まで・間隔内は一覧から外すだけ）し、消した分を `purged:{count,items}` で返す。`If-None-Match`（または本文の `etag` を入れた `X-Sweep-If-None-Match`）に対応（変わっていなければ 304・本文なし） |
-| GET | `/api/items/:no` | 1件取得 → `{ok:true,item}`（HGET 1件だけ。締切切れはその1件だけ消して 404） |
+| GET | `/api/items` | 全件取得。`?q=` キャンペーン名・主催の部分一致＋No（`272`・`No.272`・`#272`・`no272`）、`?include_hidden=1` で「やらない」「応募しない」も含む（既定は除外）、`?failed=1` で `failed==="×"` のものだけ、`?fresh=1`（または `?t=<時刻>` のキャッシュ避け）でキャッシュの猶予を飛ばしてDBから読み直す（書き込み側・応募前の確認用）、`?evidence=1`（別名 `?include_evidence=1`）で全件の `evidence` も含める（既定は `evidence:""` で中身は返さない）。**×は通常の取得でも返る**（非表示にしない）。この読み取りのときに締切切れを削除（6時間に1回まで・間隔内は一覧から外すだけ）し、消した分を `purged:{count,items}` で返す。`If-None-Match`（または本文の `etag` を入れた `X-Sweep-If-None-Match`）に対応（変わっていなければ 304・本文なし） |
+| GET | `/api/items/:no` | 1件取得 → `{ok:true,item}`（`sweep:items` と `sweep:evidence` を1件ずつ HGET。全件は読まない。締切切れはその1件だけ消して 404） |
 | POST | `/api/items` | 新規追加。`no` 省略時は自動採番。`name+url+deadline` が同じなら `{ok:false,error:"duplicate",no:"既存No"}`（HTTP 409）。成功は 201 で `{ok:true,item}` |
 | PATCH | `/api/items/:no` | 部分更新。送った項目だけ変更し、更新後の1件全体を `{ok:true,item}` で返す |
 | POST | `/api/items/bulk` | 一括更新 `{updates:[{no,…},…]}` → `{ok:true,requested,updated,failed:[{no,error}],items:[…]}`。1件の失敗で他は巻き戻さない |
 | DELETE | `/api/items/:no` | 削除（誤登録の取り消し用）→ `{ok:true,deleted}` |
-| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,app,commit,configured,reachable,itemCount,version}`。件数は `HLEN`、`version` は `sweep:meta` の版で、変わったかどうかの判定に使える） |
-| POST | `/api/items`（`{items:[…],mode:"replace"\|"merge"}`） | まとめて投入（移行・復旧用。人が使う想定） |
+| GET | `/api/items?health=1` | DB接続の確認（合言葉不要。`{ok,backend,app,commit,configured,reachable,itemCount,evidenceCount,indexed,evidence_split,version}`。件数は `HLEN`、`version` は `sweep:meta` の版で、変わったかどうかの判定に使える） |
+| POST | `/api/items`（`{items:[…],mode:"replace"\|"merge"}`） | まとめて投入（移行・復旧用。`merge` は入ってきた No だけを書く。`evidence` は `sweep:evidence` に分けて保存） |
+| POST | `/api/maintenance/evidence` | 旧形式の evidence を `sweep:evidence` へ移すバックフィル（合言葉必要。`{cursor,max_no,count}` で少しずつ進め、`done:true` まで繰り返す） |
 | GET | `/api/counter` | 応募キリ番カウンター（応募した数）と今日（JST）の応募数を取得 |
 | POST / PATCH | `/api/counter` | カウンターの加算・数値合わせ（下の「応募キリ番カウンター」参照） |
 | GET | `/api/push/key` | 通知・バッジ設定の情報（VAPID公開鍵・設定済み・現在の未振り分け件数・購読数・前回通知件数）。合言葉が必要 |

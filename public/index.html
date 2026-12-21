@@ -616,8 +616,10 @@ function cardHtml(it){
   const creator = LOGIC.creatorOf(it);   // 登録者（created_by）。空の旧データは何も出さない
   const failReason = String(it.failed_reason || "").trim();   // できなかった理由（あれば目立つ位置に出す）
   const pairs = LOGIC.detailPairs(it);   // カードに出ていない項目（判定・代行・可否・根拠・登録・更新）
+  // 根拠（evidence）は一覧では送られてこない（Upstashの通信量を減らすため別保存）。
+  // 詳細を開いたときだけ GET /api/items/<no>（1件）で読み込んで、この中身に足す。
   const more = pairs.length
-    ? '<details class="more"><summary>詳細（判定・代行・可否・根拠・履歴）</summary><dl>'
+    ? '<details class="more"><summary data-no="' + esc(it.no) + '">詳細（判定・代行・可否・根拠・履歴）</summary><dl>'
       + pairs.map(p => '<div><dt>' + esc(p.label) + '</dt><dd>' + esc(p.value) + '</dd></div>').join("")
       + "</dl></details>"
     : "";
@@ -846,6 +848,34 @@ document.getElementById("toast").addEventListener("click", e => {
 });
 document.getElementById("refresh").addEventListener("click", () => load(false, true));
 document.getElementById("q").addEventListener("input", render);
+
+// 詳細（折りたたみ）を開いたときだけ、その1件の根拠（evidence）を読む。
+// 一覧の GET では evidence を返さない（長文で重いため）ので、1件取得で遅延して読み込む。
+function updateDetailsHtml(pairs){
+  return pairs.map(p => '<div><dt>' + esc(p.label) + '</dt><dd>' + esc(p.value) + '</dd></div>').join("");
+}
+async function loadEvidenceFor(it){
+  if(!it || it._evLoaded || it._evLoading) return;
+  it._evLoading = true;
+  try{
+    const out = await req("GET", "/" + encodeURIComponent(String(it.no)), null, 12000);
+    if(out && out.item && typeof out.item.evidence === "string") it.evidence = out.item.evidence;
+    it._evLoaded = true;
+  }catch(e){ /* 失敗したら次に開いたときにまた試す */ }
+  finally{ it._evLoading = false; }
+}
+document.getElementById("list").addEventListener("toggle", async e => {
+  const d = e.target;
+  if(!d || !d.classList || !d.classList.contains("more") || !d.open) return;
+  const sm = d.querySelector("summary[data-no]");
+  const no = sm && sm.dataset ? sm.dataset.no : "";
+  if(!no) return;
+  const it = ITEMS.find(x => String(x.no) === String(no));
+  if(!it || it._evLoaded || it._evLoading) return;
+  await loadEvidenceFor(it);
+  const dl = d.querySelector("dl");
+  if(dl && d.isConnected !== false) dl.innerHTML = updateDetailsHtml(LOGIC.detailPairs(it));
+}, true);
 
 // ============ アイコンバッジ・通知（Web Push） ============
 // バッジの数字は「未振り分け」タブの件数（counts().unassigned）と完全に同じ。

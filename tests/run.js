@@ -1826,6 +1826,413 @@ async function main() {
     resetCapture();
   }
 
+  // ================= evidence 分離・軽量書き込み（2026-12-21: Upstash通信量の抜本削減） =================
+  // ・evidence（長文の根拠）を sweep:evidence に分け、一覧の HGETALL では読まない
+  // ・PATCH / POST / bulk / merge の内部で不要な全件 HGETALL をしない
+  // ・旧形式（sweep:items に evidence が入っている）からのバックフィルが安全に動く
+  const redis5 = createFakeRedis();
+  const redisPort5 = await redis5.listen();
+  const appPort5 = 3294;
+  const base5 = "http://127.0.0.1:" + appPort5;
+  const makeServer5 = () => spawn(process.execPath, ["server.js"], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, {
+      PORT: String(appPort5),
+      KV_REST_API_URL: "http://127.0.0.1:" + redisPort5,
+      KV_REST_API_TOKEN: "test-token",
+      SWEEP_PASSCODE: PASS,
+      SWEEP_CACHE_GRACE_MS: "1200",
+      SWEEP_PURGE_MIN_INTERVAL_MS: "0",
+    }),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let child5 = makeServer5();
+  const rawRedis5 = async (cmd) => {
+    const r = await fetch("http://127.0.0.1:" + redisPort5 + "/", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd),
+    });
+    const j = await r.json();
+    return j && Object.prototype.hasOwnProperty.call(j, "result") ? j.result : null;
+  };
+  const noHgetAll5 = () => redis5.log.filter((c) => c[0] === "HGETALL" && c[1] === "sweep:items");
+  const anyHgetAll5 = () => redis5.log.filter((c) => c[0] === "HGETALL");
+  try {
+    await waitForServer(child5, base5);
+    const c5 = makeClient(base5);
+    const store5 = require("../lib/store");
+    const future5 = jstDate(Date.now() + 40 * 86400000);
+    const seed5 = [
+      { no: "1", name: "根拠あり1", deadline: future5, status: "未応募", owner: "", evidence: "根拠A：" + "確認済み".repeat(20) },
+      { no: "2", name: "根拠あり2", deadline: future5, status: "未応募", owner: "", evidence: "根拠B" },
+      { no: "3", name: "根拠あり3", deadline: future5, status: "未応募", owner: "むぎ", evidence: "根拠C" },
+      { no: "4", name: "根拠なし4", deadline: future5, status: "未応募", owner: "むぎ", evidence: "" },
+      { no: "5", name: "根拠あり5", deadline: future5, status: "未応募", owner: "やらない", evidence: "根拠E" },
+    ];
+    const imported5 = await c5.post("/api/items", { items: seed5, mode: "replace", by: "test" });
+
+    await test("evidence分離: まとめ投入で evidence は別ハッシュに保存され、sweep:items の値には入らない", async () => {
+      assert.strictEqual(imported5.status, 200, JSON.stringify(imported5.json));
+      const raw1 = JSON.parse(await rawRedis5(["HGET", "sweep:items", "1"]));
+      assert.ok(!Object.prototype.hasOwnProperty.call(raw1, "evidence"), "sweep:items に evidence が残っている");
+      assert.strictEqual(raw1.name, "根拠あり1");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "1"]), seed5[0].evidence);
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "2"]), "根拠B");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "4"]), null, "空の evidence は保存しない");
+      const meta = JSON.parse(await rawRedis5(["GET", "sweep:meta"]));
+      assert.strictEqual(meta.max_no, 5, "max_no が入っていない");
+      assert.strictEqual(meta.dups_ready, true, "dups_ready が立っていない");
+      assert.strictEqual(meta.evidence_split, true);
+      const dup = await rawRedis5(["HGET", "sweep:dups", store5.dupHashOf(seed5[0])]);
+      assert.strictEqual(dup, "1", "重複索引に入っていない");
+    });
+
+    await test("evidence分離: 一覧GETは evidence の中身を返さず、sweep:evidence は HGETALL しない", async () => {
+      // 版を1つ進めて、次の一覧で必ず DB から全件読み直す（キャッシュが無い状態と同じ）
+      const metaNow = JSON.parse(await rawRedis5(["GET", "sweep:meta"]));
+      metaNow.rev = (Number(metaNow.rev) || 0) + 1;
+      metaNow.updated_at = new Date().toISOString();
+      await rawRedis5(["SET", "sweep:meta", JSON.stringify(metaNow)]);
+      redis5.resetLog();
+      const fresh = await c5.get("/api/items?include_hidden=1&fresh=1");
+      assert.strictEqual(fresh.status, 200);
+      assert.strictEqual(fresh.json.count, 5);
+      assert.ok(fresh.json.items.every((it) => it.evidence === ""), "一覧に evidence の中身が入っている");
+      assert.strictEqual(fresh.json.evidence_included, false);
+      assert.ok(!JSON.stringify(fresh.json).includes("根拠A"), "一覧の本文に根拠が入っている");
+      assert.strictEqual(noHgetAll5().length, 1, "一覧の全件読みが1回でない: " + noHgetAll5().length);
+      assert.ok(!redis5.log.some((c) => c[0] === "HGETALL" && c[1] === "sweep:evidence"), "一覧で evidence ハッシュを読んでいる");
+      // 通常の（fresh でない）一覧はキャッシュで HGETALL 0回
+      redis5.resetLog();
+      const warm = await c5.get("/api/items?include_hidden=1");
+      assert.strictEqual(warm.status, 200);
+      assert.deepStrictEqual(anyHgetAll5(), [], "2回目の一覧で HGETALL をしている");
+    });
+
+    await test("evidence分離: 1件取得 GET /api/items/<no> は evidence を HGET で返す（全件は読まない）", async () => {
+      redis5.resetLog();
+      const one = await c5.get("/api/items/1");
+      assert.strictEqual(one.status, 200);
+      assert.strictEqual(one.json.item.evidence, seed5[0].evidence);
+      assert.ok(redis5.log.some((c) => c[0] === "HGET" && c[1] === "sweep:evidence" && c[2] === "1"), "evidence を HGET していない");
+      assert.deepStrictEqual(anyHgetAll5(), [], "1件取得で HGETALL をしている");
+    });
+
+    await test("evidence分離: ?evidence=1 は全件の evidence を付けて返し、ETag も一覧と別になる", async () => {
+      const plain = await c5.get("/api/items?include_hidden=1");
+      redis5.resetLog();
+      const withEv = await c5.get("/api/items?include_hidden=1&evidence=1");
+      assert.strictEqual(withEv.status, 200);
+      assert.strictEqual(withEv.json.evidence_included, true);
+      assert.strictEqual(withEv.json.items.find((it) => it.no === "1").evidence, seed5[0].evidence);
+      assert.strictEqual(withEv.json.items.find((it) => it.no === "4").evidence, "");
+      assert.notStrictEqual(withEv.json.etag, plain.json.etag, "evidence 付きと無しで ETag が同じ");
+      assert.ok(redis5.log.some((c) => c[0] === "HGETALL" && c[1] === "sweep:evidence"), "?evidence=1 で evidence ハッシュを読んでいない");
+      assert.deepStrictEqual(noHgetAll5(), [], "?evidence=1 で sweep:items を全件読み直している");
+      // 元のキャッシュ（一覧）は evidence で汚れていない
+      const after = await c5.get("/api/items?include_hidden=1");
+      assert.ok(after.json.items.every((it) => it.evidence === ""), "?evidence=1 のあと一覧に evidence が残った");
+      // include_evidence=1 も同じ
+      const alias = await c5.get("/api/items?include_hidden=1&include_evidence=1");
+      assert.strictEqual(alias.json.items.find((it) => it.no === "2").evidence, "根拠B");
+    });
+
+    await test("evidence分離: PATCH で evidence を更新・消去でき、他の項目を変えても保持される", async () => {
+      const p1 = await c5.patch("2", { evidence: "新しい根拠", by: "test" });
+      assert.strictEqual(p1.status, 200, JSON.stringify(p1.json));
+      assert.strictEqual(p1.json.item.evidence, "新しい根拠");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "2"]), "新しい根拠");
+      const raw2 = JSON.parse(await rawRedis5(["HGET", "sweep:items", "2"]));
+      assert.ok(!Object.prototype.hasOwnProperty.call(raw2, "evidence"), "PATCH 後も sweep:items に evidence が入っている");
+      // ほかの項目（owner）だけ変えても evidence は残る
+      const p2 = await c5.patch("2", { owner: "むぎ", by: "test" });
+      assert.strictEqual(p2.status, 200);
+      assert.strictEqual(p2.json.item.evidence, "新しい根拠", "owner 変更で evidence が消えた");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "2"]), "新しい根拠");
+      // 空にすると evidence ハッシュから消える
+      const p3 = await c5.patch("2", { evidence: "", by: "test" });
+      assert.strictEqual(p3.status, 200);
+      assert.strictEqual(p3.json.item.evidence, "");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "2"]), null);
+    });
+
+    await test("evidence分離: 単体追加（POST）で evidence を分けて保存し、応答には返す／重複も従来どおり409", async () => {
+      redis5.resetLog();
+      const made = await c5.post("/api/items", {
+        item: { no: "10", name: "追加案件", url: "https://example.com/add", deadline: future5, evidence: "追加の根拠", owner: "", status: "未応募" },
+        by: "test",
+      });
+      assert.strictEqual(made.status, 201, JSON.stringify(made.json));
+      assert.strictEqual(made.json.item.evidence, "追加の根拠");
+      const raw10 = JSON.parse(await rawRedis5(["HGET", "sweep:items", "10"]));
+      assert.ok(!Object.prototype.hasOwnProperty.call(raw10, "evidence"), "追加で sweep:items に evidence が入った");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "10"]), "追加の根拠");
+      const dup = await c5.post("/api/items", {
+        item: { name: "追加案件", url: "https://example.com/add", deadline: future5 },
+        by: "test",
+      });
+      assert.strictEqual(dup.status, 409);
+      assert.strictEqual(dup.json.error, "duplicate");
+      assert.strictEqual(dup.json.no, "10");
+      const dupNo = await c5.post("/api/items", { item: { no: "10", name: "別案件", deadline: future5 } });
+      assert.strictEqual(dupNo.status, 409);
+      assert.strictEqual(dupNo.json.error, "duplicate_no");
+      assert.deepStrictEqual(anyHgetAll5(), [], "追加・重複判定で HGETALL をしている");
+    });
+
+    await test("evidence分離: 一括更新（bulk）で evidence を分けて保存・消去し、全件は読まない", async () => {
+      redis5.resetLog();
+      const out = await c5.post("/api/items/bulk", {
+        updates: [{ no: "3", evidence: "一括の根拠" }, { no: "1", evidence: "" }],
+        by: "test",
+      });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.updated, 2);
+      const r3 = out.json.items.find((it) => it.no === "3");
+      const r1 = out.json.items.find((it) => it.no === "1");
+      assert.strictEqual(r3.evidence, "一括の根拠");
+      assert.strictEqual(r1.evidence, "");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "3"]), "一括の根拠");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "1"]), null);
+      const raw3 = JSON.parse(await rawRedis5(["HGET", "sweep:items", "3"]));
+      assert.ok(!Object.prototype.hasOwnProperty.call(raw3, "evidence"));
+      assert.deepStrictEqual(anyHgetAll5(), [], "bulk で HGETALL を読んでいる");
+    });
+
+    await test("evidence分離: 削除・締切切れ削除で evidence も消える", async () => {
+      const del = await c5.del("10");
+      assert.strictEqual(del.status, 200, JSON.stringify(del.json));
+      assert.strictEqual(del.json.deleted.evidence, "追加の根拠", "削除応答に evidence が無い");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "10"]), null, "削除で evidence が残った");
+      const past = jstDateTime(Date.now() - 3 * 3600 * 1000);
+      const added = await c5.post("/api/items", {
+        item: { no: "11", name: "期限切れ根拠", deadline: past, evidence: "期限切れの根拠", owner: "", status: "未応募" },
+      });
+      assert.strictEqual(added.status, 201, JSON.stringify(added.json));
+      const list = await c5.get("/api/items?include_hidden=1");
+      assert.ok(list.json.purged.items.some((p) => p.no === "11"), "期限切れが消えていない");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "11"]), null, "期限切れ削除で evidence が残った");
+    });
+
+    await test("evidence分離: 旧形式（sweep:items に evidence）でも一覧は出さず、1件取得・PATCH で失われない", async () => {
+      const legacy = {
+        no: "20", name: "旧形式案件", sponsor: "", prize: "", deadline: future5, decision: "",
+        category: "", agent_can: "", user_must: "", status: "未応募", url: "",
+        evidence: "旧形式の根拠", owner: "", mugi: "", kinako: "", pad: "", daily: "", failed: "", failed_reason: "",
+        created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z",
+      };
+      await fetch("http://127.0.0.1:" + redisPort5 + "/pipeline", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify([
+          ["HSET", "sweep:items", "20", JSON.stringify(legacy)],
+          ["DEL", "sweep:evidence"],
+          ["HSET", "sweep:evidence", "1", seed5[0].evidence],
+          ["SET", "sweep:meta", JSON.stringify({ updated_at: new Date().toISOString(), rev: 777001, max_no: 20, dups_ready: true, evidence_split: true })],
+        ]),
+      });
+      const list = await c5.get("/api/items?include_hidden=1&fresh=1");
+      assert.strictEqual(list.json.items.find((it) => it.no === "20").evidence, "", "旧形式の evidence が一覧に出た");
+      const one = await c5.get("/api/items/20");
+      assert.strictEqual(one.status, 200);
+      assert.strictEqual(one.json.item.evidence, "旧形式の根拠", "旧形式の evidence が1件取得で読めない");
+      const patched = await c5.patch("20", { owner: "むぎ", by: "test" });
+      assert.strictEqual(patched.status, 200, JSON.stringify(patched.json));
+      assert.strictEqual(patched.json.item.evidence, "旧形式の根拠", "PATCH で旧形式の evidence が消えた");
+      const raw20 = JSON.parse(await rawRedis5(["HGET", "sweep:items", "20"]));
+      assert.ok(!Object.prototype.hasOwnProperty.call(raw20, "evidence"), "PATCH 後も旧形式の evidence が残っている");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "20"]), "旧形式の根拠", "PATCH で evidence が分離されなかった");
+    });
+
+    await test("バックフィル: /api/maintenance/evidence で旧形式の evidence を分離でき、繰り返しても壊れない", async () => {
+      const legacy2 = [
+        { no: "30", name: "旧形式30", deadline: future5, status: "未応募", owner: "", evidence: "旧30の根拠", url: "https://example.com/30" },
+        { no: "31", name: "旧形式31", deadline: future5, status: "未応募", owner: "", evidence: "旧31の根拠", url: "https://example.com/31" },
+        { no: "32", name: "旧形式32", deadline: future5, status: "未応募", owner: "", evidence: "", url: "https://example.com/32" },
+      ];
+      for (const it of legacy2) {
+        const full = Object.assign({ sponsor: "", prize: "", decision: "", category: "", agent_can: "", user_must: "", mugi: "", kinako: "", pad: "", daily: "", failed: "", failed_reason: "", created_at: "2026-12-01T00:00:00.000Z", updated_at: "2026-12-01T00:00:00.000Z" }, it);
+        await rawRedis5(["HSET", "sweep:items", it.no, JSON.stringify(full)]);
+      }
+      await rawRedis5(["SET", "sweep:meta", JSON.stringify({ updated_at: new Date().toISOString(), rev: 777002, max_no: 20, dups_ready: false, evidence_split: false })]);
+      // 合言葉なしは 401
+      const noPass = await fetch(base5 + "/api/maintenance/evidence", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      assert.strictEqual(noPass.status, 401);
+      // cursor を進めながら最後まで（count=1 で複数回に分ける）
+      let cur = "0";
+      let maxNoArg = 0;
+      let rounds = 0;
+      let migratedTotal = 0;
+      let done = false;
+      while (!done && rounds < 200) {
+        const step = await c5.post("/api/maintenance/evidence", { cursor: cur, max_no: maxNoArg, count: 1 });
+        assert.strictEqual(step.status, 200, JSON.stringify(step.json));
+        rounds += 1;
+        migratedTotal += step.json.migrated;
+        maxNoArg = step.json.max_no;
+        cur = step.json.cursor;
+        done = step.json.done;
+      }
+      assert.strictEqual(done, true, "バックフィルが終わらない");
+      assert.ok(rounds > 1, "複数回に分かれていない");
+      assert.ok(migratedTotal >= 2, "旧形式が移行されていない: " + migratedTotal);
+      for (const it of legacy2) {
+        const raw = JSON.parse(await rawRedis5(["HGET", "sweep:items", it.no]));
+        assert.ok(!Object.prototype.hasOwnProperty.call(raw, "evidence"), "No." + it.no + " に evidence が残っている");
+        if (it.evidence) assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", it.no]), it.evidence);
+        assert.strictEqual(await rawRedis5(["HGET", "sweep:dups", store5.dupHashOf(it)]), it.no, "重複索引に無い: " + it.no);
+      }
+      const meta = JSON.parse(await rawRedis5(["GET", "sweep:meta"]));
+      assert.strictEqual(meta.max_no, 32);
+      assert.strictEqual(meta.dups_ready, true);
+      assert.strictEqual(meta.evidence_split, true);
+      // もう一度最初から流しても何も起きない（移行0件・データは同じ）
+      const again = await c5.post("/api/maintenance/evidence", { cursor: "0", max_no: meta.max_no, count: 500 });
+      let d2 = again.json;
+      let guard = 0;
+      let mig2 = d2.migrated;
+      while (!d2.done && guard < 100) {
+        d2 = (await c5.post("/api/maintenance/evidence", { cursor: d2.cursor, max_no: d2.max_no, count: 500 })).json;
+        mig2 += d2.migrated;
+        guard += 1;
+      }
+      assert.strictEqual(d2.done, true);
+      assert.strictEqual(mig2, 0, "再実行でまた移行された（冪等でない）");
+      const withEv = await c5.get("/api/items?include_hidden=1&evidence=1&fresh=1");
+      assert.strictEqual(withEv.json.items.find((it) => it.no === "30").evidence, "旧30の根拠");
+    });
+
+  } finally {
+    child5.kill();
+    await new Promise((r) => child5.once("exit", r));
+  }
+
+  // キャッシュが空のインスタンス（サーバー起動直後）でも、軽い操作で全件 HGETALL を出さないことを確かめる。
+  child5 = makeServer5();
+  try {
+    await waitForServer(child5, base5);
+    const c5 = makeClient(base5);
+    const todayDay5 = require("../lib/store").jstDay(Date.now());
+    // カウンターと今日の応募数の記録を、サーバーに触らず直接用意する
+    // （POST /api/counter の初回は未設定の初期候補で全件を読む経路なので、ここでは使わない）
+    await rawRedis5(["SET", "sweep:counter", JSON.stringify({
+      count: 1000, updated_at: new Date().toISOString(), updated_by: "test", note: "テスト", history: [],
+    })]);
+    await rawRedis5(["HSET", "sweep:applied_days", todayDay5, "3"]);
+
+    await test("冷えたインスタンス: GET /api/counter は全件 HGETALL をせず、最新のカウンターを返す", async () => {
+      redis5.resetLog();
+      const out = await c5.get("/api/counter");
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.count, 1000);
+      assert.strictEqual(out.json.initialized, true);
+      assert.deepStrictEqual(anyHgetAll5(), [], "counter で HGETALL をしている: " + JSON.stringify(redis5.log.map((c) => c.slice(0, 3))));
+      assert.ok(redis5.log.some((c) => c[0] === "HGET" && c[1] === "sweep:applied_days"), "今日の応募数の記録を読んでいない");
+    });
+
+    await test("冷えたインスタンス: GET /api/push/key は全件 HGETALL をしない", async () => {
+      redis5.resetLog();
+      const out = await c5.get("/api/push/key");
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.deepStrictEqual(anyHgetAll5(), [], "push/key で HGETALL をしている");
+    });
+
+    await test("冷えたインスタンス: GET /api/items/<no> は1件だけ読み、evidence も返す", async () => {
+      redis5.resetLog();
+      const out = await c5.get("/api/items/30");
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.item.evidence, "旧30の根拠");
+      assert.deepStrictEqual(anyHgetAll5(), [], "1件取得で HGETALL をしている");
+    });
+
+    await test("冷えたインスタンス: PATCH（応募済への変更）で全件 HGETALL をせず、今日の応募数が増える", async () => {
+      const before = await c5.get("/api/counter");
+      assert.strictEqual(before.json.today.count, 3);
+      redis5.resetLog();
+      const no = "30";
+      const out = await c5.patch(no, { status: "応募済（" + todayDay5.replace(/-/g, "/") + " テスト）", evidence: "PATCH後", by: "test" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.deepStrictEqual(anyHgetAll5(), [], "PATCH で HGETALL をしている: " + JSON.stringify(redis5.log.map((c) => c.slice(0, 3))));
+      assert.ok(redis5.log.some((c) => c[0] === "HINCRBY" && c[1] === "sweep:applied_days"), "今日の応募数を加算していない");
+      const after = await c5.get("/api/counter");
+      assert.strictEqual(after.json.today.count, 4, "今日の応募数が増えていない");
+      // 未振り分けのまま（owner 空）なので件数は変わらない。owner を変えても HGETALL しない
+      redis5.resetLog();
+      const own = await c5.patch(no, { owner: "むぎ", by: "test" });
+      assert.strictEqual(own.status, 200);
+      assert.deepStrictEqual(anyHgetAll5(), [], "owner の PATCH で HGETALL をしている");
+    });
+
+    await test("冷えたインスタンス: bulk 更新で全件 HGETALL をしない", async () => {
+      redis5.resetLog();
+      const out = await c5.post("/api/items/bulk", {
+        updates: [{ no: "31", owner: "きなこ" }, { no: "32", owner: "パッド", evidence: "一括の根拠32" }],
+        by: "test",
+      });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.updated, 2);
+      assert.strictEqual(out.json.items.find((it) => it.no === "32").evidence, "一括の根拠32");
+      assert.deepStrictEqual(anyHgetAll5(), [], "bulk で HGETALL をしている");
+    });
+
+    await test("冷えたインスタンス: 単体追加（自動採番）と重複判定で全件 HGETALL をしない", async () => {
+      redis5.resetLog();
+      const made = await c5.post("/api/items", {
+        item: { name: "冷えた追加", url: "https://example.com/cold", deadline: future5s(), evidence: "冷えた根拠", owner: "", status: "未応募" },
+        by: "test",
+      });
+      assert.strictEqual(made.status, 201, JSON.stringify(made.json));
+      assert.strictEqual(made.json.item.no, "33", "自動採番が max_no+1 になっていない");
+      assert.strictEqual(made.json.item.evidence, "冷えた根拠");
+      assert.deepStrictEqual(anyHgetAll5(), [], "追加で HGETALL をしている");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "33"]), "冷えた根拠");
+      redis5.resetLog();
+      const dup = await c5.post("/api/items", { item: { name: "冷えた追加", url: "https://example.com/cold", deadline: future5s() } });
+      assert.strictEqual(dup.status, 409);
+      assert.strictEqual(dup.json.no, "33");
+      assert.deepStrictEqual(anyHgetAll5(), [], "重複判定で HGETALL をしている");
+    });
+
+    await test("冷えたインスタンス: まとめ投入（merge）で全件 HGETALL や全件の書き直しをしない", async () => {
+      redis5.resetLog();
+      const out = await c5.post("/api/items", {
+        mode: "merge",
+        by: "test",
+        items: [
+          { no: "34", name: "merge34", deadline: future5s(), owner: "", status: "未応募", evidence: "merge根拠34" },
+          { no: "35", name: "merge35", deadline: future5s(), owner: "", status: "未応募", evidence: "" },
+        ],
+      });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.imported, 2);
+      assert.ok(out.json.count >= 8, "count が全件数でない: " + out.json.count);
+      assert.deepStrictEqual(anyHgetAll5(), [], "merge で HGETALL をしている");
+      const hsetItems = redis5.log.filter((c) => c[0] === "HSET" && c[1] === "sweep:items");
+      const writtenFields = hsetItems.reduce((a, c) => a + (c.length - 2) / 2, 0);
+      assert.strictEqual(writtenFields, 2, "merge で入ってきた2件以外も書き直している（" + writtenFields + "件）");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "34"]), "merge根拠34");
+      assert.strictEqual(await rawRedis5(["HGET", "sweep:evidence", "35"]), null);
+    });
+
+    await test("冷えたインスタンス: 一覧GETは sweep:items だけを読み、レスポンスは evidence なしで小さくなる", async () => {
+      redis5.resetLog();
+      const res = await fetch(base5 + "/api/items?include_hidden=1", { headers: { "x-chat-passcode": PASS } });
+      const text = await res.text();
+      assert.strictEqual(res.status, 200);
+      const json = JSON.parse(text);
+      assert.strictEqual(noHgetAll5().length, 1, "全件読みが1回でない");
+      assert.ok(!redis5.log.some((c) => c[0] === "HGETALL" && c[1] === "sweep:evidence"), "一覧で evidence ハッシュを読んでいる");
+      const resEv = await fetch(base5 + "/api/items?include_hidden=1&evidence=1", { headers: { "x-chat-passcode": PASS } });
+      const textEv = await resEv.text();
+      assert.ok(textEv.length > text.length, "evidence 付きのほうが大きくない");
+      assert.ok(!JSON.stringify(json).includes("旧31の根拠"), "一覧に根拠の中身が入っている");
+      assert.ok(textEv.includes("旧31の根拠"), "evidence=1 に根拠が入っていない");
+    });
+  } finally {
+    child5.kill();
+    await redis5.close();
+  }
+
+  function future5s() { return jstDate(Date.now() + 40 * 86400000); }
+
   // ================= PWA（manifest・アイコン・Service Worker・画面の設定UI） =================
   await test("PWA: manifest.json とアイコン（192/512・apple-touch-icon 180）が揃っている", () => {
     const manifestPath = path.join(ROOT, "public", "manifest.json");
@@ -2835,6 +3242,43 @@ async function main() {
     ui.responses.push({ status: 200, body: { ok: true, items: [{ no: "1", name: "A" }] } });
     await vm.runInContext("load(true)", ui);
     assert.ok(!("If-None-Match" in ui.calls[1].headers), "値が無いのに If-None-Match を送っている");
+  });
+
+  await test("画面: 詳細を開いたときだけ1件取得し、evidence（根拠）を読み込んで表示を更新する", async () => {
+    assert.ok(htmlUi.includes('<details class="more">'), "折りたたみの器が変わっている");
+    assert.ok(htmlUi.includes('<summary data-no="' + "' + esc(it.no) + '" + '">'), "詳細の summary に No が入っていない");
+    assert.ok(htmlUi.includes('loadEvidenceFor(it)'), "詳細を開いたときの読み込みが無い");
+    function grab(sig) {
+      const start = htmlUi.indexOf(sig);
+      assert.ok(start >= 0, "画面に " + sig + " が無い");
+      let depth = 0;
+      for (let i = htmlUi.indexOf("{", start); i < htmlUi.length; i += 1) {
+        if (htmlUi[i] === "{") depth += 1;
+        else if (htmlUi[i] === "}") { depth -= 1; if (depth === 0) return htmlUi.slice(start, i + 1); }
+      }
+      throw new Error(sig + " の終わりが見つからない");
+    }
+    const src = [grab("function updateDetailsHtml("), grab("async function loadEvidenceFor(")].join("\n");
+    const sandbox = {
+      calls: [],
+      esc: (v) => String(v == null ? "" : v),
+      req: async (method, path) => {
+        sandbox.calls.push({ method, path });
+        return { ok: true, item: { no: "5", evidence: "遅延で読んだ根拠" } };
+      },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(src + "\nthis.loadEvidenceFor = loadEvidenceFor; this.updateDetailsHtml = updateDetailsHtml;", sandbox);
+    const it = { no: "5", name: "x", evidence: "" };
+    await sandbox.loadEvidenceFor(it);
+    assert.strictEqual(sandbox.calls.length, 1, "1件取得を呼んでいない");
+    assert.strictEqual(sandbox.calls[0].method, "GET");
+    assert.strictEqual(sandbox.calls[0].path, "/5");
+    assert.strictEqual(it.evidence, "遅延で読んだ根拠");
+    assert.strictEqual(it._evLoaded, true);
+    await sandbox.loadEvidenceFor(it);
+    assert.strictEqual(sandbox.calls.length, 1, "読み込み済みなのに再度取りに行っている");
+    assert.ok(sandbox.updateDetailsHtml([{ label: "根拠", value: "遅延で読んだ根拠" }]).includes("<dt>根拠</dt><dd>遅延で読んだ根拠</dd>"));
   });
 
   console.log("");

@@ -17,6 +17,7 @@ const counterApi = require("./api/counter");
 const pushKey = require("./api/push/key");
 const pushSubscribe = require("./api/push/subscribe");
 const pushTest = require("./api/push/test");
+const maintenanceEvidence = require("./api/maintenance/evidence");
 
 // Vercel のファイル配置に合わせた簡易ルーティング
 //   /api/items        → api/items/index.js
@@ -29,6 +30,7 @@ function route(pathname) {
   if (pathname === "/api/push/key" || pathname === "/api/push/key/") return { handler: pushKey, params: {} };
   if (pathname === "/api/push/subscribe" || pathname === "/api/push/subscribe/") return { handler: pushSubscribe, params: {} };
   if (pathname === "/api/push/test" || pathname === "/api/push/test/") return { handler: pushTest, params: {} };
+  if (pathname === "/api/maintenance/evidence" || pathname === "/api/maintenance/evidence/") return { handler: maintenanceEvidence, params: {} };
   const m = pathname.match(/^\/api\/items\/([^/]+)\/?$/);
   if (m) return { handler: itemsOne, params: { no: decodeURIComponent(m[1]) } };
   return null;

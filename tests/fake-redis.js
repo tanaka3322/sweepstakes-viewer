@@ -44,6 +44,17 @@ function createFakeRedis() {
           for (const [f, v] of hash(args[0])) out.push(f, v);
           return { result: out };
         }
+        case "HSCAN": {
+          const entries = Array.from(hash(args[0]).entries());
+          const start = Math.max(0, parseInt(args[1] || "0", 10) || 0);
+          const ci = args.findIndex((a) => String(a).toUpperCase() === "COUNT");
+          const count = ci >= 0 ? Math.max(1, parseInt(args[ci + 1], 10) || 10) : 10;
+          const slice = entries.slice(start, start + count);
+          const next = start + count < entries.length ? String(start + count) : "0";
+          const out = [];
+          for (const [f, v] of slice) out.push(f, v);
+          return { result: [next, out] };
+        }
         case "HLEN":
           return { result: hash(args[0]).size };
         case "HSETNX": {
