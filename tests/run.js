@@ -3281,6 +3281,237 @@ async function main() {
     assert.ok(sandbox.updateDetailsHtml([{ label: "根拠", value: "遅延で読んだ根拠" }]).includes("<dt>根拠</dt><dd>遅延で読んだ根拠</dd>"));
   });
 
+  // ================= X案件をまとめてパッドへ（2026-12-23・v1.7.0） =================
+  await test("X案件判定: カテゴリにXの区分があればX案件（②本人協力（X）・会員登録／X・Xフォロー等）", () => {
+    for (const cat of ["②本人協力（X）", "②本人協力（X・会員登録）", "②本人協力（会員登録／X）", "②Xフォロー・公式Webフォーム応募", "映画関連・Web会員応募またはX応募", "朝日新聞出版公式X投稿キャンペーン"]) {
+      assert.strictEqual(logic.isXItem({ category: cat }), true, cat + " がX案件になっていない");
+    }
+  });
+
+  await test("X案件判定: url が x.com / twitter.com の投稿ならX案件（区分がその他でも）", () => {
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（その他）", url: "https://x.com/kigyo_insider/status/2127742011746750664" }), true);
+    assert.strictEqual(logic.isXItem({ category: "", url: "https://twitter.com/life4cuts_jp" }), true);
+    assert.strictEqual(logic.isXItem({ category: "", url: "https://mobile.twitter.com/example" }), true);
+    assert.strictEqual(logic.isXItem({ category: "", url: "https://www.instagram.com/p/Dg9cYy6hUZP/" }), false);
+    assert.strictEqual(logic.isXItem({ category: "", url: "https://x.gd/NnZsK" }), false, "x.gd（短縮URL）を x.com と誤認している");
+  });
+
+  await test("X案件判定: user_must にXでの操作（Xアカウント・公式X・Xに投稿）があればX案件", () => {
+    // 実データの混在案件（区分はその他・会員登録だが、Xアカウントでの操作が必須）
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（その他）", user_must: "本人のXアカウントで@Thaiair_Osakaをフォローし本投稿をリポストしたうえで、応募ページに必要事項を入力して送信" }), true);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（会員登録）", user_must: "本人がさくらトラベルの会員登録を行い、Xアカウントで@SakuraTravel_JPをフォローし本投稿をリポストまたは引用リポスト" }), true);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（その他）", user_must: "本人が日産公式XまたはInstagramをフォローし、WEB応募フォームから応募" }), true);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（その他）", user_must: "結果と応募番号をXに公開投稿して、投稿URLとメールアドレスを応募フォームに入力" }), true);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（会員登録）", user_must: "coly IDに登録して連携し、公式X（@spalik_jp）をフォロー＋対象ポストをリポスト" }), true);
+    // 実データのX案件（カテゴリ・URL以外でも拾える）
+    assert.strictEqual(logic.isXItem({ name: "松屋×パウ・パトロール 松屋公式X フォロー＆リポストキャンペーン 第1弾", category: "②本人協力（X）", url: "https://www.matsuyafoods.co.jp/pawpatrol/2026wttm/", user_must: "本人のXアカウントで松屋公式Xをフォローし、対象投稿をリポスト" }), true);
+  });
+
+  await test("X案件判定: 非X案件を誤って拾わない（Instagramのリポスト・Xアカウントを聞くだけ・FAX・型番のX・Xフォロー不要）", () => {
+    // Instagram の「リポスト」（Xの語が無い）
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（Instagram）", user_must: "本人のInstagramで@uokatsuofficialをフォローし、対象投稿にいいね（コメント・リポスト・ストーリーズシェアで当選率UP）" }), false);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（Instagram）", user_must: "Instagram公開アカウントで@pisola_officialをフォローし対象投稿をリポスト" }), false);
+    // Xアカウントを連絡先として聞くだけ（操作の語が近くに無い）
+    assert.strictEqual(logic.isXItem({ category: "①公式Webアプリ応募（エシカルBINGO）", user_must: "アプリに登録して1ビンゴ以上を達成し、連絡先（メールアドレスまたはXアカウント）と、性別・年代・居住地域を入力する" }), false);
+    // 英単語・型番の中のX
+    assert.strictEqual(logic.isXItem({ category: "メール応募（ほかにFAX・はがき）", user_must: "はがきまたはFAXで応募" }), false);
+    assert.strictEqual(logic.isXItem({ category: "②本人協力（会員登録）", name: "@cosme MEDICUBE 美顔器『ブースタープロX2』プレゼント", prize: "ブースタープロX2 セット" }), false);
+    assert.strictEqual(logic.isXItem({ category: "よみぽランド公式プレゼント（読売ID・Web応募）", name: "お年玉キャンペーン「Airdog X1D」", prize: "高性能空気清浄機 Airdog X1D" }), false);
+    assert.strictEqual(logic.isXItem({ category: "NEXON MapleStory公式ゲーム参加型キャンペーン", user_must: "NEXONアカウントでキャンペーンページにアクセスし育成する" }), false);
+    // 「Xフォロー不要」「Xシェアは任意」
+    assert.strictEqual(logic.isXItem({ category: "①公式フォーム応募（広報アンケート・読者プレゼント）", user_must: "フォームは広報アンケート。購入、SNS/LINE/Xフォロー、メルマガ登録は不要。", agent_can: "SNS/LINE/Xフォロー、メルマガ登録は不要と確認済み" }), false);
+    assert.strictEqual(logic.isXItem({ category: "NEXON MapleStory公式ゲーム参加型キャンペーン", user_must: "任意のXダブルチャンスを選ぶ場合のみ、X投稿など別条件が必要" }), false);
+    // 通常のWebフォーム応募
+    assert.strictEqual(logic.isXItem({ category: "①完全代行", name: "週刊文春WOMAN 読者大調査アンケート", user_must: "公式フォームから回答して応募", url: "https://bunshun.jp/articles/-/94148" }), false);
+    assert.strictEqual(logic.isXItem({}), false);
+  });
+
+  await test("X案件の一括振り分け対象: 未振り分けタブのX案件だけ（担当あり・×・毎日応募・やらない・期限切れ・非Xは除外）", () => {
+    const now = new Date();
+    const base = { deadline: "2099/12/31 23:59", status: "未応募", failed: "", daily: "", owner: "" };
+    const x = { category: "②本人協力（X）" };
+    const items = [
+      Object.assign({ no: "1" }, base, x),                                    // 対象
+      Object.assign({ no: "2" }, base, x, { owner: "むぎ" }),                 // 担当あり
+      Object.assign({ no: "3" }, base, x, { failed: "×" }),                   // ×
+      Object.assign({ no: "4" }, base, x, { daily: "○" }),                    // 毎日応募
+      Object.assign({ no: "5" }, base, x, { owner: "やらない" }),             // やらない
+      Object.assign({ no: "6" }, base, { category: "②本人協力（Instagram）" }), // 非X
+      Object.assign({ no: "7" }, base, x, { owner: "未振り分け" }),           // 対象（未振り分けの書き方違い）
+      Object.assign({ no: "8" }, base, x, { deadline: "2020/01/01 23:59" }),  // 期限切れ
+      Object.assign({ no: "9" }, base, { url: "https://x.com/example/status/1", category: "②本人協力（その他）" }), // 対象（Xの投稿URL）
+      Object.assign({ no: "10" }, base, { category: "②本人協力（その他）", user_must: "本人のXアカウントで公式Xをフォローしリポスト" }), // 対象（文面がX操作）
+    ];
+    assert.deepStrictEqual(logic.xpadTargets(items, now).map((it) => it.no).sort(), ["1", "10", "7", "9"]);
+  });
+
+  await test("画面: 「X案件をパッドへ」ボタンは7セグの直下・累計応募数の左（kiri-hero内）にあり、タップしやすい大きさ", () => {
+    const heroStart = html.indexOf('class="kiri-hero"');
+    const heroEnd = html.indexOf("</section>", heroStart);
+    assert.ok(heroStart >= 0 && heroEnd > heroStart, "kiri-hero が見つからない");
+    const heroHtml = html.slice(heroStart, heroEnd);
+    assert.ok(heroHtml.includes('id="xpadBtn"'), "ボタンがカウンター欄（kiri-hero）に無い");
+    assert.ok(heroHtml.indexOf('id="kiriSeg"') < heroHtml.indexOf('id="xpadBtn"'), "ボタンが7セグより上にある");
+    assert.ok(heroHtml.indexOf('id="xpadBtn"') < heroHtml.indexOf('id="kiriPlain"'), "ボタンが累計応募数の右にある（左側に置く指定と違う）");
+    assert.ok(heroHtml.includes('<div class="kiri-bottom">'), "ボタンと3行を並べる flex の器が無い");
+    assert.ok(heroHtml.includes('id="xpadCount"'), "対象件数のバッジが無い");
+    assert.ok(heroHtml.includes("X案件を") && heroHtml.includes("パッドへ"), "ボタンのラベルが無い");
+    assert.ok(html.includes(".kiri-bottom{ display:flex;"), "ボタンと3行を横に並べる flex になっていない");
+    const rule = /\.xpad\{[^}]*\}/.exec(html);
+    assert.ok(rule, ".xpad のスタイルが無い");
+    const h = /min-height:\s*(\d+)px/.exec(rule[0]);
+    const w = /width:\s*(\d+)px/.exec(rule[0]);
+    assert.ok(h && Number(h[1]) >= 44, "ボタンの高さが44px未満: " + (h && h[1]));
+    assert.ok(w && Number(w[1]) >= 44, "ボタンの幅が44px未満: " + (w && w[1]));
+    assert.ok(html.includes(".xpad.zero{"), "0件のときの見た目が無い");
+    assert.ok(html.includes(".xpad.busy{"), "実行中の見た目が無い");
+    for (const s of ["function renderXpad()", "async function xpadAssignAll()", 'req("POST", "/bulk"', "renderXpad();", 'document.getElementById("xpadBtn").addEventListener("click", xpadAssignAll)']) {
+      assert.ok(html.includes(s), "画面に " + s + " が無い");
+    }
+    assert.ok(html.includes("LOGIC.xpadTargets(ITEMS, new Date())"), "対象の判定に LOGIC.xpadTargets を使っていない");
+    assert.ok(html.includes("振り分けられる未振り分けX案件はありません"), "0件のときの案内が無い");
+    assert.ok(html.includes("件をパッドに振り分けました"), "結果の表示が無い");
+  });
+
+  await test("画面: 画面のX一括ボタンは1回の POST /api/items/bulk で owner をパッドにする（xpadAssignAll）", async () => {
+    function grab(sig) {
+      const start = htmlUi.indexOf(sig);
+      assert.ok(start >= 0, "画面に " + sig + " が無い");
+      let depth = 0;
+      for (let i = htmlUi.indexOf("{", start); i < htmlUi.length; i += 1) {
+        if (htmlUi[i] === "{") depth += 1;
+        else if (htmlUi[i] === "}") { depth -= 1; if (depth === 0) return htmlUi.slice(start, i + 1); }
+      }
+      throw new Error(sig + " の終わりが見つからない");
+    }
+    const src = [grab("function renderXpad()"), grab("async function xpadAssignAll()")].join("\n");
+    function make(items, confirmResult) {
+      const dom = {
+        btn: {
+          classes: new Set(), disabled: false, attrs: {},
+          classList: { toggle(c, v) { if (v) dom.btn.classes.add(c); else dom.btn.classes.delete(c); } },
+          setAttribute(k, v) { dom.btn.attrs[k] = v; },
+        },
+        count: { textContent: "0件" },
+      };
+      const sandbox = {
+        LOGIC: logic, ITEMS: items, LOADED: true, XPAD_BUSY: false, LAST_UPDATED: null,
+        document: { getElementById: (id) => (id === "xpadBtn" ? dom.btn : id === "xpadCount" ? dom.count : null) },
+        confirmCalls: [], reqCalls: [], toasts: [], renderCount: 0,
+        window: { confirm: (msg) => { sandbox.confirmCalls.push(msg); return confirmResult; } },
+        toast: (msg, isErr) => { sandbox.toasts.push({ msg, isErr: !!isErr }); },
+        whyText: () => "通信に失敗しました",
+        req: async (method, path, body, timeoutMs) => {
+          sandbox.reqCalls.push({ method, path, body, timeoutMs });
+          const updated = (body.updates || []).map((u) => ({ no: u.no, owner: u.owner }));
+          return { ok: true, requested: updated.length, updated: updated.length, failed: [], items: updated };
+        },
+        render: () => { sandbox.renderCount += 1; sandbox.renderXpad(); },
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(src + "\nthis.renderXpad = renderXpad; this.xpadAssignAll = xpadAssignAll;", sandbox);
+      sandbox.renderXpad();
+      sandbox.dom = dom;
+      return sandbox;
+    }
+    const mkX = (no, extra) => Object.assign({
+      no, name: "松屋×パウ・パトロール 松屋公式X フォロー＆リポストキャンペーン 第1弾", category: "②本人協力（X）",
+      deadline: "2099/12/31 23:59", status: "未応募", owner: "", daily: "", failed: "",
+    }, extra || {});
+
+    // 0件: 案内を出すだけで更新APIは呼ばない
+    const zero = make([{ no: "9", name: "通常のWebフォーム", category: "①完全代行", deadline: "2099/12/31", owner: "", status: "未応募" }], true);
+    assert.strictEqual(zero.dom.count.textContent, "0件");
+    assert.ok(zero.dom.btn.classes.has("zero"), "0件の見た目になっていない");
+    assert.ok(String(zero.dom.btn.attrs["aria-label"]).includes("振り分けられる未振り分けX案件はありません"), "0件の案内が aria-label に無い");
+    await zero.xpadAssignAll();
+    assert.strictEqual(zero.reqCalls.length, 0, "0件なのに更新APIを呼んだ");
+    assert.strictEqual(zero.confirmCalls.length, 0, "0件なのに確認を出した");
+    assert.ok(zero.toasts.some((t) => t.msg === "振り分けられる未振り分けX案件はありません" && !t.isErr), "0件の案内が出ない");
+
+    // 確認でキャンセル: 何も更新しない
+    const items = [
+      mkX("8481"),
+      mkX("9001", { owner: "むぎ" }),
+      mkX("9002", { failed: "×" }),
+      mkX("9003", { daily: "○" }),
+      { no: "9004", name: "Instagram", category: "②本人協力（Instagram）", deadline: "2099/12/31", owner: "", status: "未応募" },
+    ];
+    const cancel = make(items, false);
+    assert.strictEqual(cancel.dom.count.textContent, "1件", "対象件数が1件になっていない");
+    await cancel.xpadAssignAll();
+    assert.strictEqual(cancel.confirmCalls.length, 1);
+    assert.strictEqual(cancel.reqCalls.length, 0, "キャンセルしたのに更新APIを呼んだ");
+    assert.strictEqual(items[0].owner, "");
+
+    // 実行: 1回の POST /bulk で未振り分けのX案件だけをパッドへ。結果を表示し、件数・バッジも描き直す
+    const ui = make(items, true);
+    await ui.xpadAssignAll();
+    assert.strictEqual(ui.confirmCalls.length, 1);
+    assert.ok(ui.confirmCalls[0].includes("未振り分けのX案件 1件をパッドに振り分けますか？"), "確認の文言が違う: " + ui.confirmCalls[0]);
+    assert.ok(ui.confirmCalls[0].includes("No.8481"), "確認に代表例が無い");
+    assert.strictEqual(ui.reqCalls.length, 1, "一括更新の呼び出しが1回でない");
+    assert.strictEqual(ui.reqCalls[0].method, "POST");
+    assert.strictEqual(ui.reqCalls[0].path, "/bulk");
+    assert.strictEqual(JSON.stringify(ui.reqCalls[0].body.updates), JSON.stringify([{ no: "8481", owner: "パッド" }]), "送る updates が違う");
+    assert.strictEqual(ui.reqCalls[0].body.by, "サイト");
+    assert.strictEqual(items[0].owner, "パッド", "返ってきた更新内容が手元に反映されていない");
+    assert.strictEqual(items[1].owner, "むぎ", "担当ありのX案件を触っている");
+    assert.strictEqual(items[3].daily, "○");
+    assert.ok(ui.toasts.some((t) => t.msg === "1件をパッドに振り分けました" && !t.isErr), "結果の表示が無い: " + JSON.stringify(ui.toasts));
+    assert.strictEqual(ui.dom.count.textContent, "0件", "振り分け後の対象件数が更新されていない");
+    assert.ok(ui.dom.btn.classes.has("zero"), "振り分け後に0件の見た目にならない");
+    assert.ok(ui.renderCount >= 1, "描き直し（一覧・タブ件数・バッジ）を呼んでいない");
+
+    // 実行中は二重押しできない
+    ui.XPAD_BUSY = true;
+    await ui.xpadAssignAll();
+    assert.strictEqual(ui.reqCalls.length, 1, "実行中に再度呼ばれた");
+    assert.strictEqual(ui.confirmCalls.length, 1);
+  });
+
+  await test("API: 画面のX一括振り分けは既存の POST /api/items/bulk で owner をパッドにできる", async () => {
+    const redisX = createFakeRedis();
+    const redisPortX = await redisX.listen();
+    const appPortX = 3293;
+    const baseX = "http://127.0.0.1:" + appPortX;
+    const childX = spawn(process.execPath, ["server.js"], {
+      cwd: ROOT,
+      env: Object.assign({}, process.env, {
+        PORT: String(appPortX),
+        KV_REST_API_URL: "http://127.0.0.1:" + redisPortX,
+        KV_REST_API_TOKEN: "test-token",
+        SWEEP_PASSCODE: PASS,
+        SWEEP_PURGE_MIN_INTERVAL_MS: "0",
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      await waitForServer(childX, baseX);
+      const cx = makeClient(baseX);
+      const add = await cx.post("/api/items", {
+        item: { name: "X案件一括テスト " + Date.now(), category: "②本人協力（X）", deadline: "2099/12/31", owner: "", status: "未応募", url: "https://x.com/example/status/1" },
+        by: "test",
+      });
+      assert.strictEqual(add.status, 201, JSON.stringify(add.json));
+      const no = String(add.json.item.no);
+      const out = await cx.call("POST", "/api/items/bulk", { updates: [{ no, owner: "パッド" }], by: "サイト" }, { "x-sweep-app": "1" });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.json));
+      assert.strictEqual(out.json.updated, 1);
+      assert.strictEqual(out.json.items[0].owner, "パッド");
+      const got = await cx.get("/api/items/" + no);
+      assert.strictEqual(got.json.item.owner, "パッド");
+      // 未振り分けから抜けたので、ヘッダーの未振り分け件数（バッジの状態）も0に戻る
+      const st = await cx.get("/api/items?health=1");
+      assert.strictEqual(st.json.ok, true);
+      await cx.del(no);
+    } finally {
+      childX.kill();
+      await redisX.close();
+    }
+  });
+
+
   console.log("");
   console.log("passed " + passed + " / " + (passed + failures.length));
   if (failures.length) {

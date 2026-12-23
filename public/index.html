@@ -68,6 +68,28 @@
                    background:#07140b; color:#19ff4b; border-radius:6px; padding:1px 8px;
                    font-variant-numeric:tabular-nums; box-shadow:inset 0 0 6px rgba(0,255,70,.25); }
   .kiri-note{ margin:3px 0 0; font-size:11px; color:#6b7c8c; line-height:1.5; }
+  /* ===== X案件をパッドへ（2026-12-23 追加） =====
+     7セグの直下・「累計応募数」「今日の応募数」「最終更新」の左側に置くボタン。
+     スマホ幅でも文字や数字に被らないよう、下の行は flex で「左：ボタン／右：3行」に組む。 */
+  .kiri-bottom{ display:flex; align-items:center; justify-content:center; gap:10px; margin-top:8px; padding:0 2px; }
+  .kiri-stats{ flex:1 1 auto; min-width:0; text-align:left; }
+  .kiri-stats .kiri-lead, .kiri-stats .kiri-today, .kiri-stats .kiri-note{ margin-left:0; margin-right:0; }
+  .kiri-stats .kiri-lead{ margin-top:0; }
+  .kiri-stats .kiri-today{ margin-top:4px; }
+  .kiri-stats .kiri-note{ margin-top:2px; }
+  .xpad{ flex:0 0 auto; width:96px; min-height:84px; display:flex; flex-direction:column; align-items:center;
+         justify-content:center; gap:1px; padding:6px 4px; border:1px solid #8f4216; border-radius:12px;
+         background:linear-gradient(180deg,#c9642a,#b3541e); color:#fff; line-height:1.2; font-family:inherit;
+         box-shadow:0 2px 0 #8f4216, 0 4px 10px rgba(179,84,30,.28); }
+  .xpad .xpad-t{ font-size:12.5px; font-weight:700; }
+  .xpad .xpad-b{ font-size:15px; font-weight:800; }
+  .xpad .xpad-n{ margin-top:3px; font-size:11px; font-weight:800; background:#fff; color:#b3541e;
+                 border-radius:999px; padding:1px 8px; font-variant-numeric:tabular-nums; }
+  .xpad:active{ transform:translateY(1px); }
+  .xpad.busy{ opacity:.6; }
+  .xpad.zero{ background:#efe9dc; border-color:#cfc7b4; color:#8a8373; box-shadow:none; }
+  .xpad.zero .xpad-n{ color:#8a8373; }
+  .xpad:disabled{ opacity:.6; }
   /* ヘッダーの常時表示は液晶と同じ色味のチップにそろえる（小さすぎずコントラスト高く） */
   .kiri-chip{ flex:0 0 auto; display:inline-flex; align-items:center; gap:3px; font-size:13px; font-weight:700;
               color:#19ff4b; background:#07140b; border:1px solid #2f5b3c; border-radius:8px; padding:5px 9px;
@@ -231,9 +253,19 @@
       <div class="kiri-seg loading" id="kiriSeg" role="img" aria-label="累計応募数の7セグ表示"></div>
     </div>
   </div>
-  <p class="kiri-lead">累計応募数は <span class="kiri-num" id="kiriPlain">------</span> 件です！</p>
-  <p class="kiri-today" id="kiriToday">今日の応募数：<span class="kiri-today-num" id="kiriTodayNum">—</span>件</p>
-  <p class="kiri-note" id="kiriNote"></p>
+  <div class="kiri-bottom">
+    <!-- X案件をまとめてパッドへ振り分けるボタン（2026-12-23 追加）。押すと未振り分けのX案件だけをパッドに振り分ける -->
+    <button class="xpad" id="xpadBtn" type="button" aria-label="未振り分けのX案件をパッドに振り分ける">
+      <span class="xpad-t">X案件を</span>
+      <span class="xpad-b">パッドへ</span>
+      <span class="xpad-n" id="xpadCount">0件</span>
+    </button>
+    <div class="kiri-stats">
+      <p class="kiri-lead">累計応募数は <span class="kiri-num" id="kiriPlain">------</span> 件です！</p>
+      <p class="kiri-today" id="kiriToday">今日の応募数：<span class="kiri-today-num" id="kiriTodayNum">—</span>件</p>
+      <p class="kiri-note" id="kiriNote"></p>
+    </div>
+  </div>
 </section>
 <header>
   <div class="headrow">
@@ -338,6 +370,7 @@ let LAST_UPDATED = null;
 let LOAD_ERROR = "";
 let COUNTER = null;          // /api/counter の応答（count, initialized, updated_at, updated_by …）
 let COUNTER_ERROR = "";
+let XPAD_BUSY = false;       // 「X案件をパッドへ」の実行中（二重押し防止）
 const BUSY = new Set();       // 書き込み中のNo
 const TAB_NAMES = LOGIC.TAB_NAMES;
 const OWNER_CHOICES = ["本人", "むぎ", "きなこ", "パッド"];
@@ -699,6 +732,7 @@ function render(){
   renderTabs(c);
   renderFilter();
   renderCounter();
+  renderXpad();
   const now = new Date();
   if(LOAD_ERROR){
     setMeta("読み込み失敗：" + LOAD_ERROR);
@@ -731,6 +765,62 @@ function toast(msg, isErr, retry){
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.style.display = "none"; }, isErr ? 8000 : 3200);
 }
+
+// ============ X案件をまとめてパッドへ（2026-12-23 追加） ============
+// 対象＝いま「未振り分け」タブにあるX案件（LOGIC.xpadTargets。判定は logic.js）。
+// 既存の一括更新API（POST /api/items/bulk）で1回だけ owner を「パッド」にする。
+// 未振り分けから減るので、描き直しで一覧・タブ件数・アイコンバッジ（syncAppBadge）も合う。
+function renderXpad(){
+  const btn = document.getElementById("xpadBtn");
+  const cnt = document.getElementById("xpadCount");
+  if(!btn || !cnt) return;
+  const n = LOADED ? LOGIC.xpadTargets(ITEMS, new Date()).length : 0;
+  cnt.textContent = n + "件";
+  const zero = n === 0;
+  btn.classList.toggle("zero", zero);
+  btn.classList.toggle("busy", XPAD_BUSY);
+  btn.disabled = XPAD_BUSY;   // 実行中だけ押せない（0件は押すと案内を出すため押せるまま）
+  if(XPAD_BUSY) btn.setAttribute("aria-label", "X案件をパッドに振り分け中");
+  else if(zero) btn.setAttribute("aria-label", "振り分けられる未振り分けX案件はありません");
+  else btn.setAttribute("aria-label", "未振り分けのX案件" + n + "件をパッドに振り分ける");
+}
+
+async function xpadAssignAll(){
+  if(XPAD_BUSY) return;
+  const targets = LOGIC.xpadTargets(ITEMS, new Date());
+  if(!targets.length){ toast("振り分けられる未振り分けX案件はありません"); return; }
+  const lines = targets.slice(0, 5).map(it => {
+    const nm = String(it.name || "");
+    return "・No." + it.no + " " + (nm.length > 22 ? nm.slice(0, 22) + "…" : nm);
+  });
+  if(targets.length > 5) lines.push("…ほか" + (targets.length - 5) + "件");
+  const ok = window.confirm("未振り分けのX案件 " + targets.length + "件をパッドに振り分けますか？\n\n" + lines.join("\n"));
+  if(!ok) return;
+  XPAD_BUSY = true;
+  renderXpad();
+  try{
+    const updates = targets.map(it => ({ no: String(it.no), owner: "パッド" }));
+    const out = await req("POST", "/bulk", { updates: updates, by: "サイト" }, 30000);
+    const byNo = new Map((out.items || []).map(x => [String(x.no), x]));
+    let changed = 0;
+    for(const it of ITEMS){
+      const u = byNo.get(String(it.no));
+      if(u){ Object.assign(it, u); changed += 1; }
+    }
+    if(changed) LAST_UPDATED = new Date().toISOString();
+    XPAD_BUSY = false;
+    render();
+    const bad = Array.isArray(out.failed) ? out.failed.length : 0;
+    if(bad) toast(changed + "件をパッドに振り分けました（" + bad + "件は失敗しました：" + out.failed.map(f => "No." + f.no + " " + f.error).join("、") + "）", true);
+    else toast(changed + "件をパッドに振り分けました");
+  }catch(e){
+    XPAD_BUSY = false;
+    render();
+    toast("振り分けできませんでした：" + whyText(e), true);
+  }
+}
+
+document.getElementById("xpadBtn").addEventListener("click", xpadAssignAll);
 
 // ============ 担当の更新 ============
 async function setOwner(no, owner, fromSkipTab){

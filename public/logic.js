@@ -103,6 +103,48 @@
     return "assigned";
   }
 
+  // ===== X案件の判定（「X案件をパッドへ」ボタン用・2026-12-23） =====
+  // 実データ（2026-12-23時点の全2279件・未振り分け113件）で確かめた規則：
+  //  1. category に X の区分がある（「②本人協力（X）」「②本人協力（会員登録／X）」「Xフォロー…」など）→ X案件
+  //     （X区分の958件のうち747件がパッド担当。Xの投稿・リポストはパッドが代行する）
+  //  2. url が x.com / twitter.com の投稿 → X案件（区分が「その他」等でも投稿先がXのものがある）
+  //  3. user_must などに「Xアカウントでフォロー」「公式Xをフォロー」「Xに投稿」など
+  //     X上での操作が書かれている → X案件（区分が「その他」「会員登録」の混在案件。例: No.8929・8952・8973）
+  //  誤って拾わないための守り：
+  //    ・英単語や型番の中の X（FAX・NEXON・Airdog X1D・ブースタープロX2）と「Xフォロー不要」は拾わない
+  //    ・Instagram の「リポスト」は X の語が無いので拾わない（例: No.8988）
+  //    ・「連絡先（メールアドレスまたはXアカウント）」のように聞くだけで操作の語が近くに無いものは拾わない（例: No.8038）
+  var X_CATEGORY_RE = /(?:^|[^A-Za-z])(?:X|Ｘ|Twitter|ツイッター|𝕏)(?=[^A-Za-z]|$)/;
+  var X_URL_RE = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//i;
+  var X_TERM_SRC = "公式X|Xアカウント|X（旧|X\\(旧|旧Twitter|Twitter|ツイッター|𝕏|(?:^|[^A-Za-z0-9_])[XＸ](?=$|[でにをのはもへ（(、。\\s])";
+  var X_ACTION_SRC = "フォロー|リポスト|リツイート|引用|投稿|ポスト|ツイート";
+  // X の語の近く（同じ文の中・25文字以内）に操作があるか／操作の近くに X の語があるか
+  var X_TERM_ACTION_RE = new RegExp("(?:" + X_TERM_SRC + ")[^。\\n]{0,25}(?:" + X_ACTION_SRC + ")");
+  var X_ACTION_TERM_RE = new RegExp("(?:" + X_ACTION_SRC + ")[^。\\n]{0,15}(?:" + X_TERM_SRC + ")");
+  function isXItem(it) {
+    var o = it || {};
+    if (X_CATEGORY_RE.test(String(o.category || ""))) return true;
+    if (X_URL_RE.test(String(o.url || "").trim())) return true;
+    var text = [o.user_must, o.name, o.agent_can].filter(Boolean).join("。");
+    return X_TERM_ACTION_RE.test(text) || X_ACTION_TERM_RE.test(text);
+  }
+
+  // 締切を過ぎているか（画面の「期限切れ」と同じく、締切の日時を過ぎたもの）
+  function isPastDeadline(it, now) {
+    var dl = parseDeadline(it && it.deadline);
+    if (!dl) return false;
+    return dl.getTime() < (now || new Date()).getTime();
+  }
+
+  // 「X案件をパッドへ」ボタンの対象＝いま「未振り分け」タブに入るX案件（期限切れは除く）。
+  // 未振り分けタブの判定（tabOf === "unassigned"）をそのまま使うので、画面のタブとずれない。
+  function xpadTargets(list, now) {
+    var n = now || new Date();
+    return (list || []).filter(function (it) {
+      return tabOf(it, n) === "unassigned" && !isPastDeadline(it, n) && isXItem(it);
+    });
+  }
+
   // キリ番（応募数の区切り）。100ごと・1000ごと・3桁以上のゾロ目（111・777・2222 など）。
   function isKiri(n) {
     var v = Number(n);
@@ -287,6 +329,9 @@
     isFailed: isFailed,
     dailyActive: dailyActive,
     tabOf: tabOf,
+    isXItem: isXItem,
+    isPastDeadline: isPastDeadline,
+    xpadTargets: xpadTargets,
     isKiri: isKiri,
     nextKiri: nextKiri,
     kiriLeft: kiriLeft,
